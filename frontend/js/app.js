@@ -1,25 +1,25 @@
 import { API } from './modules/api.js';
 
-// ប្រកាសអថេរទាំងអស់នៅខាងលើគេបង្អស់
 let authMode = 'login';
 let activeExam = { subjectId: null, questions: [], answers: {}, currentIndex: 0 };
 let skippedQuestions = [];
 let currentSchoolFilter = '';
-let currentVideoFolderId = null;
-let currentVideoFolderName = '';
+let allLessonsCache = [];
 
-// 🔥 Function សម្រាប់បំប្លែង Link YouTube គ្រប់ទម្រង់ទៅជា Embed Link 🔥
 function getYouTubeEmbedUrl(url) {
     if (!url) return '';
-    if (url.includes('/embed/')) return url;
 
     let videoId = '';
     try {
         const urlObj = new URL(url);
         if (urlObj.hostname === 'youtu.be') {
             videoId = urlObj.pathname.slice(1);
-        } else if (urlObj.hostname.includes('youtube.com')) {
-            videoId = urlObj.searchParams.get('v');
+        } else if (urlObj.hostname.includes('youtube.com') || urlObj.hostname.includes('youtube-nocookie.com')) {
+            if (urlObj.pathname.includes('/embed/')) {
+                videoId = urlObj.pathname.split('/embed/')[1]?.split('/')[0] || '';
+            } else {
+                videoId = urlObj.searchParams.get('v') || '';
+            }
         }
     } catch (e) {
         const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
@@ -30,28 +30,30 @@ function getYouTubeEmbedUrl(url) {
     }
 
     if (videoId) {
-        return `https://www.youtube.com/embed/${videoId}`;
+        return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`;
     }
     return url;
 }
 
-// មុខងារជំនួយសម្រាប់ទាញយកឈ្មោះតម្រៀបតាមថ្នាក់ (Hierarchical Names) ដាក់នៅកន្លែងតែមួយ
 function getFolderPathName(subject, allList) {
+    if (!subject || !subject.name) return '';
     let path = [subject.name];
     let current = subject;
-    while (current.parent_id !== null && current.parent_id !== undefined) {
-        let parent = allList.find(s => Number(s.id) === Number(current.parent_id));
-        if (parent) {
+    let safetyCounter = 0;
+
+    while (current && current.parent_id !== null && current.parent_id !== undefined && safetyCounter < 10) {
+        const parent = allList.find(s => s.id === current.parent_id);
+        if (parent && parent.name) {
             path.unshift(parent.name);
             current = parent;
         } else {
             break;
         }
+        safetyCounter++;
     }
     return path.join(' ➔ ');
 }
 
-// មុខងារជំនួយសម្រាប់បម្លែង File ទៅជា Base64
 function toBase64(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -59,6 +61,31 @@ function toBase64(file) {
         reader.onload = () => resolve(reader.result);
         reader.onerror = error => reject(error);
     });
+}
+
+function openEditLessonModal(lessonData, videoSubjects = []) {
+    const modal = document.getElementById('edit-lesson-modal');
+    if (!modal) return;
+
+    const idInput = document.getElementById('edit-lesson-id');
+    const titleInput = document.getElementById('edit-lesson-title');
+    const subjectSelect = document.getElementById('edit-lesson-subject');
+    const urlInput = document.getElementById('edit-lesson-video-url');
+
+    if (subjectSelect && Array.isArray(videoSubjects) && videoSubjects.length > 0) {
+        subjectSelect.innerHTML = videoSubjects
+            .map(sub => `<option value="${sub.id}">${sub.name} (ID: ${sub.id})</option>`)
+            .join('');
+    }
+
+    if (idInput) idInput.value = lessonData.id ?? '';
+    if (titleInput) titleInput.value = lessonData.title ?? '';
+    if (urlInput) urlInput.value = lessonData.video_url ?? lessonData.url ?? '';
+    if (subjectSelect && (lessonData.subject_id || lessonData.subjectId)) {
+        subjectSelect.value = String(lessonData.subject_id || lessonData.subjectId);
+    }
+
+    modal.classList.remove('hidden');
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -81,10 +108,10 @@ function initApp() {
             activeExam = parsedState;
             skippedQuestions = parsedState.skippedQuestions || [];
 
-            document.getElementById('school-card-view').classList.add('hidden');
-            document.getElementById('school-details-view').classList.add('hidden');
-            document.getElementById('qcm-exam-view').classList.remove('hidden');
-            document.getElementById('qcm-result-view').classList.add('hidden');
+            document.getElementById('school-card-view')?.classList.add('hidden');
+            document.getElementById('school-details-view')?.classList.add('hidden');
+            document.getElementById('qcm-exam-view')?.classList.remove('hidden');
+            document.getElementById('qcm-result-view')?.classList.add('hidden');
 
             renderQuestion();
 
@@ -92,13 +119,12 @@ function initApp() {
             if (navQcmBtn) navQcmBtn.click();
             localStorage.setItem('active_tab', 'nav-qcm');
         } catch (error) {
-            console.error("Error parsing saved exam state:", error);
+            console.error('Error parsing saved exam state:', error);
             localStorage.removeItem('exam_state');
         }
     }
 }
 
-// ១. គ្រប់គ្រង Navigation & Tabs
 function setupNavigation() {
     const tabs = {
         'nav-home': 'tab-home',
@@ -122,18 +148,16 @@ function setupNavigation() {
                 }
 
                 document.querySelectorAll('.tab-content').forEach(sec => sec.classList.add('hidden'));
-                document.getElementById(tabs[btnId]).classList.remove('hidden');
+                document.getElementById(tabs[btnId])?.classList.remove('hidden');
 
                 localStorage.setItem('active_tab', btnId);
 
                 if (btnId === 'nav-qcm' || btnId === 'nav-admin') {
-                    if (btnId === 'nav-qcm') {
-                        if (!localStorage.getItem('exam_state')) {
-                            document.getElementById('school-card-view').classList.remove('hidden');
-                            document.getElementById('school-details-view').classList.add('hidden');
-                            document.getElementById('qcm-exam-view').classList.add('hidden');
-                            document.getElementById('qcm-result-view').classList.add('hidden');
-                        }
+                    if (btnId === 'nav-qcm' && !localStorage.getItem('exam_state')) {
+                        document.getElementById('school-card-view')?.classList.remove('hidden');
+                        document.getElementById('school-details-view')?.classList.add('hidden');
+                        document.getElementById('qcm-exam-view')?.classList.add('hidden');
+                        document.getElementById('qcm-result-view')?.classList.add('hidden');
                     }
                     loadQCMSubjects();
                 } else if (btnId === 'nav-lessons') {
@@ -147,24 +171,8 @@ function setupNavigation() {
     if (savedTab && document.getElementById(savedTab)) {
         document.getElementById(savedTab).click();
     }
-
-    const cardTrackResult = document.getElementById('card-track-result');
-    if (cardTrackResult) {
-        cardTrackResult.onclick = () => {
-            const navQcmBtn = document.getElementById('nav-qcm');
-            if (navQcmBtn) {
-                navQcmBtn.click();
-            }
-
-            const savedExamState = localStorage.getItem('exam_state');
-            if (!savedExamState) {
-                alert('អ្នកមិនទាន់បានធ្វើការប្រឡងណាមួយនៅឡើយទេ! សូមជ្រើសរើសមុខវិជ្ជាដើម្បីប្រឡងសិន។');
-            }
-        };
-    }
 }
 
-// ២. Render User Session
 function renderUserSession() {
     const userStr = localStorage.getItem('medi_user');
     const guestView = document.getElementById('auth-guest-view');
@@ -188,19 +196,13 @@ function renderUserSession() {
 
             if (rawRole === 'ADMIN' || rawRole === 'TEACHER' || rawRole === 'SUPERADMIN') {
                 if (adminBtn) adminBtn.classList.remove('hidden');
-
-                document.querySelectorAll('.admin-only').forEach(el => {
-                    if (el) el.classList.remove('hidden');
-                });
+                document.querySelectorAll('.admin-only').forEach(el => el.classList.remove('hidden'));
             } else {
                 if (adminBtn) adminBtn.classList.add('hidden');
-
-                document.querySelectorAll('.admin-only').forEach(el => {
-                    if (el) el.classList.add('hidden');
-                });
+                document.querySelectorAll('.admin-only').forEach(el => el.classList.add('hidden'));
             }
         } catch (e) {
-            console.error("Error parsing user session:", e);
+            console.error('Error parsing user session:', e);
             localStorage.removeItem('medi_user');
             resetGuestUI(guestView, userView, adminBtn);
         }
@@ -213,13 +215,9 @@ function resetGuestUI(guestView, userView, adminBtn) {
     if (guestView) guestView.classList.remove('hidden');
     if (userView) userView.classList.add('hidden');
     if (adminBtn) adminBtn.classList.add('hidden');
-
-    document.querySelectorAll('.admin-only').forEach(el => {
-        if (el) el.classList.add('hidden');
-    });
+    document.querySelectorAll('.admin-only').forEach(el => el.classList.add('hidden'));
 }
 
-// ៣. ទាញយកមេរៀនវីដេអូ
 async function loadLessons() {
     const foldersGrid = document.getElementById('lesson-folders-grid');
     const videosView = document.getElementById('lesson-videos-view');
@@ -230,7 +228,7 @@ async function loadLessons() {
 
     if (!foldersGrid) return;
 
-    const user = JSON.parse(localStorage.getItem('medi_user'));
+    const user = JSON.parse(localStorage.getItem('medi_user') || 'null');
     const token = localStorage.getItem('token');
 
     if (!token || !user) {
@@ -239,7 +237,7 @@ async function loadLessons() {
                 <div class="text-4xl mb-3">🔒</div>
                 <h3 class="font-bold text-lg text-slate-900 dark:text-white mb-1">សូមចូលប្រព័ន្ធជាមុនសិន</h3>
                 <p class="text-xs text-slate-500 dark:text-slate-400 mb-4">អ្នកត្រូវតែ Login ចូលគណនីទើបអាចមើលមេរៀនវីដេអូបាន។</p>
-                <button type="button" onclick="const loginBtn = document.getElementById('btn-open-login'); if(loginBtn) loginBtn.click();" class="px-4 py-2 bg-brand-600 text-white rounded-xl text-xs font-bold hover:bg-brand-700 transition">
+                <button type="button" onclick="document.getElementById('btn-open-login').click();" class="px-4 py-2 bg-brand-600 text-white rounded-xl text-xs font-bold hover:bg-brand-700 transition">
                     ចូលប្រព័ន្ធ (Login)
                 </button>
             </div>
@@ -252,31 +250,26 @@ async function loadLessons() {
         const subjects = await API.request('/subjects');
         const lessons = await API.getLessons();
 
-        if (!subjects || !Array.isArray(subjects) || !Array.isArray(lessons)) {
-            foldersGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-red-500">ទិន្នន័យ subjects ឬ lessons មិនត្រឹមត្រូវ</div>`;
-            return;
-        }
+        if (!subjects || !Array.isArray(subjects) || !lessons) return;
 
-        const isVideoType = (s) => String(s.type || '').trim().toLowerCase() === 'video';
-        const hasNoParent = (s) => {
-            const pid = s.parent_id;
-            if (pid === null || pid === undefined) return true;
-            const str = String(pid).trim().toLowerCase();
-            return str === '' || str === 'null' || str === '0';
-        };
+        allLessonsCache = Array.isArray(lessons) ? lessons : [];
+        const videoSubjects = subjects.filter(s => s.type === 'video');
 
         if (lessonSelectSubject) {
-            const videoSubjects = subjects.filter(isVideoType);
             lessonSelectSubject.innerHTML = `<option value="">-- ជ្រើសរើសមុខវិជ្ជាវីដេអូ --</option>` + videoSubjects.map(sub => {
                 return `<option value="${sub.id}">${sub.name} (ID: ${sub.id})</option>`;
             }).join('');
         }
 
-        const videoFolders = subjects.filter(s => hasNoParent(s) && isVideoType(s));
-        const videoChildSubjects = subjects.filter(s => !hasNoParent(s) && isVideoType(s));
+        const editSubjectSelect = document.getElementById('edit-lesson-subject');
+        if (editSubjectSelect) {
+            editSubjectSelect.innerHTML = videoSubjects.map(sub => {
+                return `<option value="${sub.id}">${sub.name} (ID: ${sub.id})</option>`;
+            }).join('');
+        }
 
-        foldersGrid.classList.remove('hidden');
-        if (videosView) videosView.classList.add('hidden');
+        const videoFolders = subjects.filter(s => s.parent_id === null && s.type === 'video');
+        const videoChildSubjects = subjects.filter(s => s.parent_id !== null && s.type === 'video');
 
         if (!videoFolders.length) {
             foldersGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនទាន់មាន Folder មេសម្រាប់វីដេអូនៅឡើយទេ</div>`;
@@ -286,12 +279,9 @@ async function loadLessons() {
         const isAdmin = user && (String(user.role).toUpperCase() === 'ADMIN' || String(user.role).toUpperCase() === 'TEACHER');
 
         foldersGrid.innerHTML = videoFolders.map(folder => {
-            const folderIdNum = Number(folder.id);
-            const childrenIds = videoChildSubjects
-                .filter(s => Number(s.parent_id) === folderIdNum)
-                .map(s => Number(s.id));
-            const allIds = [folderIdNum, ...childrenIds];
-            const lessonCount = lessons.filter(l => allIds.includes(Number(l.subject_id))).length;
+            const childrenIds = videoChildSubjects.filter(s => s.parent_id === folder.id).map(s => s.id);
+            const allIds = [folder.id, ...childrenIds];
+            const lessonCount = allLessonsCache.filter(l => allIds.includes(l.subject_id)).length;
 
             return `
                 <div class="folder-card bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm hover:shadow-md transition relative flex flex-col items-center text-center" data-folder-id="${folder.id}" data-folder-name="${folder.name}">
@@ -313,86 +303,89 @@ async function loadLessons() {
         document.querySelectorAll('.folder-content-click').forEach((item, idx) => {
             item.onclick = () => {
                 const card = document.querySelectorAll('.folder-card')[idx];
-                const folderId = Number(card.dataset.folderId);
+                const folderId = parseInt(card.dataset.folderId, 10);
                 const folderName = card.dataset.folderName;
 
-                currentVideoFolderId = folderId;
-                currentVideoFolderName = folderName;
-
                 foldersGrid.classList.add('hidden');
-                if (videosView) {
-                    videosView.classList.remove('hidden');
-                    videosView.dataset.folderId = String(folderId);
-                }
+                videosView.classList.remove('hidden');
                 if (currentFolderTitle) currentFolderTitle.innerText = folderName;
 
                 const openAddLessonBtn = document.getElementById('btn-open-add-lesson-modal');
                 if (openAddLessonBtn) {
-                    openAddLessonBtn.dataset.currentFolderId = String(folderId);
-                }
-                const inlineSubEl = document.getElementById('inline-lesson-subject-id');
-                if (inlineSubEl) {
-                    inlineSubEl.value = String(folderId);
+                    openAddLessonBtn.dataset.currentFolderId = folderId;
                 }
 
-                const childrenIds = videoChildSubjects
-                    .filter(s => Number(s.parent_id) === folderId)
-                    .map(s => Number(s.id));
+                const childrenIds = videoChildSubjects.filter(s => s.parent_id === folderId).map(s => s.id);
                 const allIds = [folderId, ...childrenIds];
-                const folderLessons = lessons.filter(l => allIds.includes(Number(l.subject_id)));
+                const folderLessons = allLessonsCache.filter(l => allIds.includes(l.subject_id));
 
                 if (!folderLessons.length) {
                     videosGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនទាន់មានវីដេអូនៅក្នុង Folder នេះទេ</div>`;
                     return;
                 }
 
-                videosGrid.innerHTML = folderLessons.map(les => `
+                const studentWatermarkLabel = user.email || user.name || 'Medi-LMS Student';
+
+                videosGrid.innerHTML = folderLessons.map(les => {
+                    const safeTitle = String(les.title || '').replace(/"/g, '&quot;');
+                    const safeUrl = String(les.video_url || '').replace(/"/g, '&quot;');
+                    return `
                     <div class="bg-white dark:bg-slate-800 rounded-2xl border dark:border-slate-700 p-4 shadow-sm hover:shadow-md transition relative flex flex-col justify-between">
                         <div>
-                            <div class="aspect-video bg-slate-900 rounded-xl overflow-hidden mb-3">
-                                <iframe src="${getYouTubeEmbedUrl(les.video_url)}" class="w-full h-full" frameborder="0" allowfullscreen></iframe>
+                            <div class="protected-video-box aspect-video bg-slate-900 rounded-xl mb-3" oncontextmenu="return false;">
+                                <iframe
+                                    src="${getYouTubeEmbedUrl(les.video_url)}"
+                                    class="w-full h-full"
+                                    frameborder="0"
+                                    allow="encrypted-media; picture-in-picture"
+                                    allowfullscreen
+                                    referrerpolicy="strict-origin-when-cross-origin">
+                                </iframe>
+                                <div class="yt-top-blocker" oncontextmenu="return false;"></div>
+                                <div class="yt-bottom-right-blocker" oncontextmenu="return false;"></div>
+                                <span class="video-card-watermark">${studentWatermarkLabel}</span>
                             </div>
                             <div class="flex items-center justify-between mb-1">
                                 <span class="text-xs font-bold text-brand-600 uppercase tracking-wider">${les.subject_name || 'វីដេអូមេរៀន'}</span>
                                 ${isAdmin ? `
-                                    <div class="flex items-center gap-1">
-                                        <button type="button" data-id="${les.id}" data-title="${les.title}" data-url="${les.video_url}" data-subject="${les.subject_id}" class="btn-edit-lesson text-xs text-blue-600 hover:bg-blue-50 px-2 py-1 rounded-lg font-bold transition">✏️ កែ</button>
-                                        <button type="button" data-id="${les.id}" class="btn-delete-lesson text-xs text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg font-bold transition">🗑️ លុប</button>
+                                    <div class="flex items-center gap-1 relative z-30">
+                                        <button type="button" data-id="${les.id}" data-title="${safeTitle}" data-url="${safeUrl}" data-subject="${les.subject_id}" class="btn-edit-lesson text-xs text-blue-600 hover:bg-blue-50 px-2 py-1 rounded-lg font-bold transition cursor-pointer">✏️ កែ</button>
+                                        <button type="button" data-id="${les.id}" class="btn-delete-lesson text-xs text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg font-bold transition cursor-pointer">🗑️ លុប</button>
                                     </div>
                                 ` : ''}
                             </div>
                             <h4 class="font-bold text-slate-900 dark:text-white text-sm sm:text-base">${les.title}</h4>
                         </div>
                     </div>
-                `).join('');
+                `;
+                }).join('');
+
+                if (typeof window.startCardWatermarks === 'function') {
+                    window.startCardWatermarks(studentWatermarkLabel);
+                }
 
                 document.querySelectorAll('.btn-edit-lesson').forEach(btn => {
-                    btn.onclick = async () => {
-                        document.getElementById('edit-lesson-id').value = btn.dataset.id;
-                        document.getElementById('edit-lesson-title').value = btn.dataset.title;
-                        document.getElementById('edit-lesson-video-url').value = btn.dataset.url;
-
-                        const editSubjectSelect = document.getElementById('edit-lesson-subject');
-                        if (editSubjectSelect) {
-                            try {
-                                const subs = await API.request('/subjects');
-                                const videoSubs = subs.filter(isVideoType);
-                                editSubjectSelect.innerHTML = `<option value="">-- ជ្រើសរើសមុខវិជ្ជាវីដេអូ --</option>` + videoSubs.map(sub => {
-                                    return `<option value="${sub.id}">${sub.name} (ID: ${sub.id})</option>`;
-                                }).join('');
-                                editSubjectSelect.value = btn.dataset.subject;
-                            } catch (err) { console.error(err); }
-                        }
-                        document.getElementById('edit-lesson-modal').classList.remove('hidden');
+                    btn.onclick = (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const lessonId = parseInt(btn.dataset.id, 10);
+                        const found = allLessonsCache.find(item => Number(item.id) === lessonId) || {
+                            id: btn.dataset.id,
+                            title: btn.dataset.title,
+                            video_url: btn.dataset.url,
+                            subject_id: btn.dataset.subject
+                        };
+                        openEditLessonModal(found, videoSubjects);
                     };
                 });
 
                 document.querySelectorAll('.btn-delete-lesson').forEach(btn => {
-                    btn.onclick = async () => {
+                    btn.onclick = async (e) => {
+                        e.stopPropagation();
                         if (confirm('តើអ្នកពិតជាចង់លុបមេរៀនវីដេអូនេះចេញមែនទេ?')) {
                             try {
                                 const res = await API.deleteLesson(btn.dataset.id);
-                                alert(res.message);
+                                alert(res.message || 'លុបមេរៀនវីដេអូជោគជ័យ!');
                                 loadLessons();
                             } catch (err) { alert(err.message); }
                         }
@@ -407,7 +400,7 @@ async function loadLessons() {
                 const id = btn.dataset.id;
                 const oldName = btn.dataset.name;
                 const newName = prompt('សូមបញ្ចូលឈ្មោះ Folder វីដេអូថ្មី:', oldName);
-                if (newName && newName.trim() !== "" && newName !== oldName) {
+                if (newName && newName.trim() !== '' && newName !== oldName) {
                     try {
                         const res = await API.updateSubject(id, newName.trim(), null);
                         alert(res.message || 'កែប្រែ Folder ជោគជ័យ!');
@@ -438,8 +431,6 @@ async function loadLessons() {
 
         if (btnBackToFolders) {
             btnBackToFolders.onclick = () => {
-                currentVideoFolderId = null;
-                currentVideoFolderName = '';
                 videosView.classList.add('hidden');
                 foldersGrid.classList.remove('hidden');
             };
@@ -448,28 +439,25 @@ async function loadLessons() {
         const openAddLessonBtn = document.getElementById('btn-open-add-lesson-modal');
         if (openAddLessonBtn) {
             openAddLessonBtn.onclick = () => {
-                const targetFolderId = currentVideoFolderId || openAddLessonBtn.dataset.currentFolderId;
-                if (!targetFolderId) return alert('សូមជ្រើសរើស Folder ជាមុនសិន!');
+                const currentFolderId = openAddLessonBtn.dataset.currentFolderId;
+                if (!currentFolderId) return alert('សូមជ្រើសរើស Folder ជាមុនសិន!');
 
-                currentVideoFolderId = Number(targetFolderId);
-                openAddLessonBtn.dataset.currentFolderId = String(targetFolderId);
+                window.activeVideoFolderId = currentFolderId;
 
-                const inlineSubEl = document.getElementById('inline-lesson-subject-id');
-                if (inlineSubEl) inlineSubEl.value = String(targetFolderId);
+                const subjectIdInput = document.getElementById('inline-lesson-subject-id');
+                if (subjectIdInput) {
+                    subjectIdInput.value = currentFolderId;
+                }
 
-                const inlineModal = document.getElementById('inline-add-lesson-modal');
-                if (inlineModal) inlineModal.classList.remove('hidden');
+                document.getElementById('inline-add-lesson-modal')?.classList.remove('hidden');
             };
         }
     } catch (e) {
         console.error('Error loading lessons:', e.message);
-        foldersGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-red-500">មានបញ្ហាក្នុងការទាញមេរៀន: ${e.message}</div>`;
     }
 }
 
-// ៤. ទាញយកមុខវិជ្ជា QCM និងសាលា
 async function loadQCMSubjects() {
-    const grid = document.getElementById('qcm-subjects-grid');
     const yearSelect = document.getElementById('year-filter-select');
     const schoolCard = document.getElementById('school-card-view');
     const schoolDetails = document.getElementById('school-details-view');
@@ -484,7 +472,7 @@ async function loadQCMSubjects() {
 
         try {
             schools = await API.getSchools();
-            if (!Array.isArray(schools) || schools.length === 0) throw new Error("No schools");
+            if (!Array.isArray(schools) || schools.length === 0) throw new Error('No schools');
         } catch (schoolError) {
             schools = [
                 { id: 1, name: 'សាលារៀនវេជ្ជសាស្ត្រ', logo_type: 'emoji', logo_url: '🏥', description: 'Medical School' },
@@ -498,7 +486,7 @@ async function loadQCMSubjects() {
         if (!subjects || !Array.isArray(subjects)) return;
 
         const getParentId = (s) => {
-            let pid = s.parent_id !== undefined ? s.parent_id : (s.parentId !== undefined ? s.parentId : s.parent);
+            const pid = s.parent_id !== undefined ? s.parent_id : (s.parentId !== undefined ? s.parentId : s.parent);
             if (pid === undefined || pid === null || String(pid).trim().toLowerCase() === 'null' || String(pid).trim() === '0' || String(pid).trim() === '') {
                 return null;
             }
@@ -515,17 +503,18 @@ async function loadQCMSubjects() {
             yearSelect.innerHTML = yearOptions;
         }
 
-        const schoolGrid = schoolCard ? schoolCard.querySelector('.grid') : null;
+        const schoolGrid = schoolCard?.querySelector('.grid');
         if (schoolGrid) {
             schoolGrid.innerHTML = schools.map(school => {
                 let cleanLogo = school.logo_url;
-                if (!cleanLogo || typeof cleanLogo !== 'string' || cleanLogo.includes('object')) {
+
+                if (!cleanLogo || typeof cleanLogo !== 'string' || cleanLogo.includes('object') || cleanLogo.trim() === '') {
                     cleanLogo = '🏫';
                 }
 
-                let logoHtml = cleanLogo.startsWith('http') || cleanLogo.startsWith('data:image') ?
-                    `<img src="${cleanLogo}" alt="logo" class="w-20 h-20 object-contain rounded-2xl mb-4 bg-white p-1 border border-slate-200 shadow-sm">` :
-                    `<div class="text-4xl mb-4">${cleanLogo}</div>`;
+                const logoHtml = (cleanLogo.startsWith('http') || cleanLogo.startsWith('data:image'))
+                    ? `<img src="${cleanLogo}" alt="logo" class="w-20 h-20 object-contain rounded-2xl mb-4 bg-white p-1 border border-slate-200 shadow-sm" onerror="this.outerHTML='<div class=\'text-4xl mb-4\'>🏫</div>'">`
+                    : `<div class="text-4xl mb-4">${cleanLogo}</div>`;
 
                 return `
                     <div class="school-select-card bg-white dark:bg-slate-800 rounded-3xl p-6 border border-slate-200 dark:border-slate-700 shadow-sm hover:shadow-lg transition cursor-pointer flex flex-col items-center text-center group" data-school-id="${school.id}" data-school-name="${school.name}">
@@ -542,7 +531,7 @@ async function loadQCMSubjects() {
             schoolIdSelect.innerHTML = `<option value="">-- ជ្រើសរើសសាលា --</option>` + schools.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
         }
 
-        const qcmOnlySubjects = subjects.filter(s => String(s.type || '').trim().toLowerCase() === 'qcm');
+        const qcmOnlySubjects = subjects.filter(s => s.type === 'qcm');
 
         const qcmParentOptions = qcmOnlySubjects.map(s => {
             const fullNamePath = getFolderPathName(s, qcmOnlySubjects);
@@ -561,23 +550,25 @@ async function loadQCMSubjects() {
 
         document.querySelectorAll('.school-select-card').forEach(card => {
             card.onclick = () => {
-                const schoolId = parseInt(card.dataset.schoolId);
+                const schoolId = parseInt(card.dataset.schoolId, 10);
                 const schoolName = card.dataset.schoolName;
                 currentSchoolFilter = schoolName;
 
-                const schoolData = schools.find(s => Number(s.id) === schoolId);
-                let cleanLogo = (schoolData && schoolData.logo_url) || '🏫';
-                if (cleanLogo.startsWith('http') || cleanLogo.startsWith('data:image')) {
-                    currentSchoolLogo.innerHTML = `<img src="${cleanLogo}" class="w-10 h-10 object-contain rounded-lg">`;
-                    currentSchoolLogo.className = 'w-10 h-10';
-                } else {
-                    currentSchoolLogo.innerHTML = cleanLogo;
-                    currentSchoolLogo.className = 'w-10 h-10 flex items-center justify-center text-xl';
+                const schoolData = schools.find(s => s.id === schoolId);
+                const cleanLogo = (schoolData && schoolData.logo_url) || '🏫';
+                if (currentSchoolLogo && currentSchoolName) {
+                    if (cleanLogo.startsWith('http') || cleanLogo.startsWith('data:image')) {
+                        currentSchoolLogo.innerHTML = `<img src="${cleanLogo}" class="w-10 h-10 object-contain rounded-lg">`;
+                        currentSchoolLogo.className = 'w-10 h-10';
+                    } else {
+                        currentSchoolLogo.innerHTML = cleanLogo;
+                        currentSchoolLogo.className = 'w-10 h-10 flex items-center justify-center text-xl';
+                    }
+                    currentSchoolName.innerText = schoolName;
                 }
-                currentSchoolName.innerText = schoolName;
 
-                schoolCard.classList.add('hidden');
-                schoolDetails.classList.remove('hidden');
+                schoolCard?.classList.add('hidden');
+                schoolDetails?.classList.remove('hidden');
 
                 const currentYear = yearSelect ? yearSelect.value : 'all';
                 renderSubjectGrid(subjects, schoolId, currentYear, getParentId);
@@ -586,8 +577,8 @@ async function loadQCMSubjects() {
 
         if (btnBackSchool) {
             btnBackSchool.onclick = () => {
-                schoolDetails.classList.add('hidden');
-                schoolCard.classList.remove('hidden');
+                schoolDetails?.classList.add('hidden');
+                schoolCard?.classList.remove('hidden');
                 currentSchoolFilter = '';
             };
         }
@@ -596,7 +587,7 @@ async function loadQCMSubjects() {
             yearSelect.onchange = (e) => {
                 const selectedYear = e.target.value;
                 const activeCard = document.querySelector('.school-select-card');
-                const schoolId = activeCard ? parseInt(activeCard.dataset.schoolId) : 1;
+                const schoolId = activeCard ? parseInt(activeCard.dataset.schoolId, 10) : 1;
                 renderSubjectGrid(subjects, schoolId, selectedYear, getParentId);
             };
         }
@@ -628,56 +619,32 @@ async function loadQCMSubjects() {
     }
 }
 
-// ៥. Function Render Subject Grid
 function renderSubjectGrid(allSubjects, schoolId, yearFilter, getParentId) {
     const grid = document.getElementById('qcm-subjects-grid');
     if (!grid) return;
 
-    let filteredSubjects = allSubjects.filter(s => String(s.type || '').trim().toLowerCase() === 'qcm');
+    let filteredSubjects = allSubjects.filter(s => s.type === 'qcm');
 
     if (schoolId) {
         filteredSubjects = filteredSubjects.filter(s => {
             if (getParentId(s) === null) {
-                return parseInt(s.school_id) === parseInt(schoolId);
+                return parseInt(s.school_id, 10) === parseInt(schoolId, 10);
             }
             return true;
-        });
-    }
-
-    if (yearFilter && yearFilter !== 'all') {
-        filteredSubjects = filteredSubjects.filter(s => {
-            const nameMatch = s.name && s.name.toUpperCase().includes(yearFilter.toUpperCase());
-            const descMatch = s.description && s.description.toUpperCase().includes(yearFilter.toUpperCase());
-
-            if (getParentId(s) === null) {
-                const hasMatchingChild = allSubjects.some(child =>
-                    getParentId(child) === parseInt(s.id) &&
-                    ((child.name && child.name.toUpperCase().includes(yearFilter.toUpperCase())) ||
-                        (child.description && child.description.toUpperCase().includes(yearFilter.toUpperCase())))
-                );
-                return nameMatch || descMatch || hasMatchingChild;
-            } else {
-                const parentFolder = allSubjects.find(p => Number(p.id) === getParentId(s));
-                const parentMatch = parentFolder && (
-                    (parentFolder.name && parentFolder.name.toUpperCase().includes(yearFilter.toUpperCase())) ||
-                    (parentFolder.description && parentFolder.description.toUpperCase().includes(yearFilter.toUpperCase()))
-                );
-                return nameMatch || descMatch || parentMatch;
-            }
         });
     }
 
     const rootFolders = filteredSubjects.filter(s => getParentId(s) === null);
 
     if (!rootFolders.length && !filteredSubjects.length) {
-        grid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនមាន Folder ឬមុខវិជ្ជាសម្រាប់ឆ្នាំសិក្សា ${yearFilter} នេះទេ</div>`;
+        grid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនមាន Folder ឬមុខវិជ្ជាទេ</div>`;
         return;
     }
 
     let htmlContent = '';
 
     rootFolders.forEach((rootFolder) => {
-        const level1Children = allSubjects.filter(s => getParentId(s) === parseInt(rootFolder.id) && String(s.type || '').trim().toLowerCase() === 'qcm');
+        const level1Children = allSubjects.filter(s => getParentId(s) === parseInt(rootFolder.id, 10) && s.type === 'qcm');
 
         htmlContent += `
             <div class="col-span-1 md:col-span-3 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm mb-4">
@@ -691,82 +658,44 @@ function renderSubjectGrid(allSubjects, schoolId, yearFilter, getParentId) {
                     </div>
                     <span id="folder-arrow-${rootFolder.id}" class="text-xl font-bold text-slate-400 transition-transform">▼</span>
                 </div>
-
                 <div id="folder-container-${rootFolder.id}" class="hidden pt-4 mt-4 border-t border-slate-100 dark:border-slate-700 space-y-4">
         `;
 
         if (level1Children.length > 0) {
             level1Children.forEach(l1Child => {
-                const level2Children = allSubjects.filter(s => getParentId(s) === parseInt(l1Child.id) && String(s.type || '').trim().toLowerCase() === 'qcm');
+                const level2Children = allSubjects.filter(s => getParentId(s) === parseInt(l1Child.id, 10) && s.type === 'qcm');
 
-                if (level2Children.length > 0) {
-                    htmlContent += `
-                        <div class="bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700 p-4">
-                            <div id="subfolder-btn-${l1Child.id}" class="flex items-center justify-between cursor-pointer select-none">
-                                <div class="flex items-center gap-3">
-                                    <div class="w-10 h-10 rounded-lg bg-amber-100 dark:bg-slate-800 text-amber-700 dark:text-amber-400 flex items-center justify-center font-bold text-xl">📂</div>
-                                    <div>
-                                        <h4 class="font-bold text-slate-900 dark:text-white text-base">${l1Child.name}</h4>
-                                        <p class="text-[11px] text-slate-500 dark:text-slate-400">មាន ${level2Children.length} មុខវិជ្ជា/ថ្នាក់ខាងក្នុង</p>
-                                    </div>
+                htmlContent += `
+                    <div class="bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700 p-4">
+                        <div id="subfolder-btn-${l1Child.id}" class="flex items-center justify-between cursor-pointer select-none">
+                            <div class="flex items-center gap-3">
+                                <div class="w-10 h-10 rounded-lg bg-amber-100 dark:bg-slate-800 text-amber-700 dark:text-amber-400 flex items-center justify-center font-bold text-xl">📁</div>
+                                <div>
+                                    <h4 class="font-bold text-slate-900 dark:text-white text-base">${l1Child.name}</h4>
+                                    <p class="text-[11px] text-slate-500 dark:text-slate-400">មាន ${level2Children.length} មុខវិជ្ជា/តេស្តខាងក្នុង</p>
                                 </div>
-                                <span id="subfolder-arrow-${l1Child.id}" class="text-sm font-bold text-slate-400 transition-transform">▼</span>
                             </div>
-
-                            <div id="subfolder-container-${l1Child.id}" class="hidden space-y-3 pt-3 mt-3 border-t border-slate-200 dark:border-slate-700">
-                                ${level2Children.map(l2Child => {
-                                    const grandChildren = allSubjects.filter(s => getParentId(s) === parseInt(l2Child.id) && String(s.type || '').trim().toLowerCase() === 'qcm');
-
-                                    if (grandChildren.length > 0) {
-                                        return `
-                                            <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
-                                                <div id="deepfolder-btn-${l2Child.id}" class="flex items-center justify-between cursor-pointer select-none mb-2">
-                                                    <div class="flex items-center gap-2.5">
-                                                        <span class="text-lg">📁</span>
-                                                        <h5 class="font-bold text-slate-800 dark:text-slate-200 text-sm">${l2Child.name}</h5>
-                                                    </div>
-                                                    <span id="deepfolder-arrow-${l2Child.id}" class="text-xs font-bold text-slate-400">▼</span>
-                                                </div>
-                                                <div id="deepfolder-container-${l2Child.id}" class="hidden grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-700">
-                                                    ${grandChildren.map(gc => `
-                                                        <div data-id="${gc.id}" class="subject-card bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 p-3 shadow-sm hover:border-brand-500 transition cursor-pointer">
-                                                            <div class="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-slate-800 text-brand-600 flex items-center justify-center font-bold text-xs mb-1.5">📄</div>
-                                                            <h6 class="font-bold text-slate-900 dark:text-white text-xs mb-1">${gc.name}</h6>
-                                                            <p class="text-[10px] text-slate-500 dark:text-slate-400 mb-2">${gc.question_count || 0} សំណួរ</p>
-                                                            <span class="text-[11px] font-bold text-brand-600">ធ្វើតេស្ត →</span>
-                                                        </div>
-                                                    `).join('')}
-                                                </div>
-                                            </div>
-                                        `;
-                                    } else {
-                                        return `
-                                            <div data-id="${l2Child.id}" class="subject-card bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-3 shadow-sm hover:border-brand-500 transition cursor-pointer flex items-center justify-between">
-                                                <div class="flex items-center gap-2.5">
-                                                    <div class="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-slate-700 text-brand-600 flex items-center justify-center font-bold text-xs">📄</div>
-                                                    <div>
-                                                        <h5 class="font-bold text-slate-900 dark:text-white text-xs">${l2Child.name}</h5>
-                                                        <p class="text-[10px] text-slate-500 dark:text-slate-400">${l2Child.question_count || 0} សំណួរ</p>
-                                                    </div>
-                                                </div>
-                                                <span class="text-xs font-bold text-brand-600">ធ្វើតេស្ត →</span>
-                                            </div>
-                                        `;
-                                    }
-                                }).join('')}
-                            </div>
+                            <span id="subfolder-arrow-${l1Child.id}" class="text-sm font-bold text-slate-400 transition-transform">▼</span>
                         </div>
-                    `;
-                } else {
-                    htmlContent += `
-                        <div data-id="${l1Child.id}" class="subject-card bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-700 p-4 shadow-sm hover:border-brand-500 transition cursor-pointer">
-                            <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-slate-800 text-brand-600 flex items-center justify-center font-bold text-sm mb-2">📄</div>
-                            <h4 class="font-bold text-slate-900 dark:text-white text-sm mb-1">${l1Child.name}</h4>
-                            <p class="text-[11px] text-slate-500 dark:text-slate-400 mb-3">${l1Child.question_count || 0} សំណួរ</p>
-                            <span class="text-xs font-bold text-brand-600">ចាប់ផ្តើមធ្វើតេស្ត →</span>
+                        <div id="subfolder-container-${l1Child.id}" class="hidden space-y-3 pt-3 mt-3 border-t border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                            ${level2Children.length > 0
+                                ? level2Children.map(l2Child => `
+                                    <div data-id="${l2Child.id}" class="subject-card bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-4 shadow-sm hover:border-brand-500 transition cursor-pointer flex items-center justify-between">
+                                        <div class="flex items-center gap-2.5">
+                                            <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-slate-700 text-brand-600 flex items-center justify-center font-bold text-xs">📄</div>
+                                            <div>
+                                                <h5 class="font-bold text-slate-900 dark:text-white text-xs">${l2Child.name}</h5>
+                                                <p class="text-[10px] text-slate-500 dark:text-slate-400">${l2Child.question_count || 0} សំណួរ</p>
+                                            </div>
+                                        </div>
+                                        <span class="text-xs font-bold text-brand-600">ធ្វើតេស្ត →</span>
+                                    </div>
+                                `).join('')
+                                : `<div class="col-span-3 text-xs text-slate-400 py-2">មិនទាន់មានមុខវិជ្ជា QCM នៅក្នុង Folder នេះទេ</div>`
+                            }
                         </div>
-                    `;
-                }
+                    </div>
+                `;
             });
         } else {
             htmlContent += `<div class="text-sm text-slate-400 py-2">មិនទាន់មានទិន្នន័យនៅខាងក្នុងទេ</div>`;
@@ -792,7 +721,7 @@ function renderSubjectGrid(allSubjects, schoolId, yearFilter, getParentId) {
             };
         }
 
-        const level1Children = allSubjects.filter(s => getParentId(s) === parseInt(folder.id) && String(s.type || '').trim().toLowerCase() === 'qcm');
+        const level1Children = allSubjects.filter(s => getParentId(s) === parseInt(folder.id, 10) && s.type === 'qcm');
         level1Children.forEach(l1Child => {
             const subBtn = document.getElementById(`subfolder-btn-${l1Child.id}`);
             const subCont = document.getElementById(`subfolder-container-${l1Child.id}`);
@@ -805,84 +734,114 @@ function renderSubjectGrid(allSubjects, schoolId, yearFilter, getParentId) {
                     subArrow.classList.toggle('rotate-180');
                 };
             }
-
-            const level2Children = allSubjects.filter(s => getParentId(s) === parseInt(l1Child.id) && String(s.type || '').trim().toLowerCase() === 'qcm');
-            level2Children.forEach(l2Child => {
-                const deepBtn = document.getElementById(`deepfolder-btn-${l2Child.id}`);
-                const deepCont = document.getElementById(`deepfolder-container-${l2Child.id}`);
-                const deepArrow = document.getElementById(`deepfolder-arrow-${l2Child.id}`);
-
-                if (deepBtn && deepCont && deepArrow) {
-                    deepBtn.onclick = (e) => {
-                        e.stopPropagation();
-                        deepCont.classList.toggle('hidden');
-                        deepArrow.classList.toggle('rotate-180');
-                    };
-                }
-            });
         });
     });
 
     document.querySelectorAll('.subject-card').forEach(card => {
         card.onclick = (e) => {
             e.stopPropagation();
-            const id = parseInt(card.dataset.id);
+            const id = parseInt(card.dataset.id, 10);
             if (id) startExam(id);
         };
     });
 }
 
-// ៦. ទាញយកសំណួរមកបង្ហាញក្នុង Admin Panel
 async function loadAdminQuestions(subjectId) {
-    const listContainer = document.getElementById('admin-questions-list');
-    if (!listContainer) return;
+    const container = document.getElementById('admin-questions-container') ||
+                      document.getElementById('admin-questions-list') ||
+                      document.querySelector('[id*="question"]');
 
-    try {
-        const questions = await API.getQCMQuestions(subjectId);
-        renderAdminQuestionsList(questions, subjectId);
-    } catch (e) { console.error(e.message); }
-}
+    if (!container) return;
 
-function renderAdminQuestionsList(questions, subjectId) {
-    const listContainer = document.getElementById('admin-questions-list');
-    const searchInput = document.getElementById('admin-search-question');
-    const searchTerm = searchInput ? searchInput.value.toLowerCase().trim() : '';
+    if (!subjectId) {
+        const selectSubject = document.getElementById('admin-filter-subject');
+        subjectId = selectSubject ? selectSubject.value : null;
+    }
 
-    const filteredQuestions = questions.filter(q => {
-        const matchText = q.question_text.toLowerCase().includes(searchTerm);
-        const matchId = String(q.id).includes(searchTerm);
-        return matchText || matchId;
-    });
-
-    if (!filteredQuestions.length) {
-        listContainer.innerHTML = `<p class="text-sm text-slate-400 text-center py-4">រកមិនឃើញសំណួរដែលត្រូវនឹងការស្វែងរកទេ</p>`;
+    if (!subjectId) {
+        container.innerHTML = `<div class="text-center py-6 text-slate-400">សូមជ្រើសរើសមុខវិជ្ជាជាមុនសិន</div>`;
         return;
     }
 
-    listContainer.innerHTML = filteredQuestions.map((q, idx) => `
-        <div class="flex items-center justify-between p-3.5 border dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700 transition mb-2">
-            <div class="pr-4">
-                <p class="font-semibold text-sm text-slate-800 dark:text-slate-200">${idx + 1}. ${q.question_text}</p>
-                <span class="text-xs text-slate-400">ID: ${q.id} | ${q.options.length} ជម្រើសចម្លើយ</span>
-            </div>
-            <button type="button" data-id="${q.id}" class="btn-delete-qcm px-3 py-1.5 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition shrink-0">
-                🗑️ លុប
-            </button>
-        </div>
-    `).join('');
+    try {
+        container.innerHTML = `<div class="text-center py-6 text-slate-400">កំពុងទាញយកទិន្នន័យ...</div>`;
+        const questions = await API.request(`/qcm/questions/${subjectId}`);
 
-    document.querySelectorAll('.btn-delete-qcm').forEach(btn => {
-        btn.onclick = async () => {
-            if (confirm('តើអ្នកពិតជាចង់លុបសំណួរនេះចេញមែនទេ?')) {
+        if (!questions || questions.length === 0) {
+            container.innerHTML = `<div class="text-center py-6 text-slate-400">រកមិនឃើញសំណួរសម្រាប់មុខវិជ្ជានេះទេ</div>`;
+            return;
+        }
+
+        container.innerHTML = `
+            <div class="flex items-center justify-between mb-4 bg-slate-50 dark:bg-slate-800 p-3 rounded-xl border dark:border-slate-700">
+                <div class="flex items-center gap-2">
+                    <input type="checkbox" id="select-all-questions" class="w-4 h-4 rounded text-brand-600 focus:ring-brand-500">
+                    <label for="select-all-questions" class="text-sm font-bold text-slate-700 dark:text-slate-300">ជ្រើសរើសទាំងអស់ (${questions.length})</label>
+                </div>
+                <button type="button" id="btn-bulk-delete-qcm" class="px-4 py-2 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5">
+                    🗑️ លុបសំណួរដែលបានជ្រើសរើស
+                </button>
+            </div>
+            <div class="space-y-3">
+                ${questions.map((q, idx) => `
+                    <div class="flex items-start gap-3 p-4 bg-white dark:bg-slate-800 rounded-2xl border dark:border-slate-700 shadow-sm">
+                        <input type="checkbox" value="${q.id}" class="qcm-checkbox mt-1 w-4 h-4 rounded text-brand-600 focus:ring-brand-500">
+                        <div class="flex-1">
+                            <p class="font-bold text-sm text-slate-900 dark:text-white mb-1">${idx + 1}. ${q.question_text}</p>
+                            <span class="text-xs text-slate-500 dark:text-slate-400">ID: ${q.id} | ${q.options ? q.options.length : 0} ជម្រើសចម្លើយ</span>
+                        </div>
+                        <button type="button" data-id="${q.id}" class="btn-delete-single-qcm px-3 py-1.5 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition">
+                            លុប
+                        </button>
+                    </div>
+                `).join('')}
+            </div>
+        `;
+
+        const selectAllCb = document.getElementById('select-all-questions');
+        if (selectAllCb) {
+            selectAllCb.onchange = (e) => {
+                document.querySelectorAll('.qcm-checkbox').forEach(cb => cb.checked = e.target.checked);
+            };
+        }
+
+        const bulkDeleteBtn = document.getElementById('btn-bulk-delete-qcm');
+        if (bulkDeleteBtn) {
+            bulkDeleteBtn.onclick = async () => {
+                const selected = document.querySelectorAll('.qcm-checkbox:checked');
+                const ids = Array.from(selected).map(cb => parseInt(cb.value, 10));
+
+                if (ids.length === 0) return alert('សូមធីកជ្រើសរើសសំណួរយ៉ាងហោចណាស់មួយសម្រាប់លុប!');
+                if (!confirm(`តើអ្នកពិតជាចង់លុបសំណួរចំនួន ${ids.length} នេះមែនទេ?`)) return;
+
                 try {
-                    const res = await API.deleteQCMQuestion(btn.dataset.id);
-                    alert(res.message);
+                    const res = await API.request('/qcm/questions/bulk-delete', {
+                        method: 'POST',
+                        body: JSON.stringify({ ids })
+                    });
+                    alert(res.message || 'លុបសំណួរបានជោគជ័យ!');
                     loadAdminQuestions(subjectId);
-                    loadQCMSubjects();
-                } catch (err) { alert(err.message); }
-            }
-        };
-    });
+                } catch (err) {
+                    alert('មានបញ្ហា: ' + err.message);
+                }
+            };
+        }
+
+        document.querySelectorAll('.btn-delete-single-qcm').forEach(btn => {
+            btn.onclick = async () => {
+                if (!confirm('តើអ្នកពិតជាចង់លុបសំណួរនេះមែនទេ?')) return;
+                try {
+                    const res = await API.request(`/qcm/questions/${btn.dataset.id}`, { method: 'DELETE' });
+                    alert(res.message || 'លុបសំណួរបានជោគជ័យ!');
+                    loadAdminQuestions(subjectId);
+                } catch (err) {
+                    alert('មានបញ្ហា: ' + err.message);
+                }
+            };
+        });
+    } catch (err) {
+        container.innerHTML = `<div class="text-center py-6 text-red-500">មិនអាចទាញយកទិន្នន័យសំណួរបានទេ: ${err.message}</div>`;
+    }
 }
 
 function renderAdminSchoolsList(schools) {
@@ -890,14 +849,14 @@ function renderAdminSchoolsList(schools) {
     if (!container) return;
 
     container.innerHTML = schools.map(school => {
-        let logoDisplay = '🏫';
-        if (typeof school.logo_url === 'string' && !school.logo_url.startsWith('[object')) {
-            logoDisplay = school.logo_url;
+        let cleanLogo = school.logo_url;
+        if (!cleanLogo || typeof cleanLogo !== 'string' || cleanLogo.includes('object')) {
+            cleanLogo = '🏫';
         }
 
-        let logoHtml = logoDisplay.startsWith('http') || logoDisplay.startsWith('data:image')
-            ? `<img src="${logoDisplay}" class="w-8 h-8 object-contain rounded-lg">`
-            : `<span class="text-2xl">${logoDisplay}</span>`;
+        const logoHtml = (cleanLogo.startsWith('http') || cleanLogo.startsWith('data:image'))
+            ? `<img src="${cleanLogo}" class="w-10 h-10 object-contain rounded-lg bg-white p-0.5 border" onerror="this.outerHTML='<span class=\'text-2xl\'>🏫</span>'">`
+            : `<span class="text-2xl">${cleanLogo}</span>`;
 
         return `
             <div class="flex items-center justify-between p-3.5 border dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800 shadow-sm mb-2">
@@ -908,7 +867,6 @@ function renderAdminSchoolsList(schools) {
                         <span class="text-xs text-slate-500 dark:text-slate-400">${school.description || ''}</span>
                     </div>
                 </div>
-
                 <div class="flex items-center gap-2">
                     <button type="button" data-id="${school.id}" data-name="${school.name}" data-logo="${typeof school.logo_url === 'string' ? school.logo_url : ''}" data-logotype="${school.logo_type || 'emoji'}" data-desc="${school.description || ''}" class="btn-edit-school px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition">
                         ✏️ កែឈ្មោះ និងរូប
@@ -923,12 +881,14 @@ function renderAdminSchoolsList(schools) {
 
     document.querySelectorAll('.btn-edit-school').forEach(btn => {
         btn.onclick = () => {
-            document.getElementById('edit-school-id').value = btn.dataset.id;
-            document.getElementById('edit-school-name').value = btn.dataset.name;
-            document.getElementById('edit-school-desc').value = btn.dataset.desc || '';
-
-            const logoUrl = btn.dataset.logo || '';
+            const id = btn.dataset.id;
+            const name = btn.dataset.name;
             const logoType = btn.dataset.logotype || 'emoji';
+            const desc = btn.dataset.desc;
+
+            document.getElementById('edit-school-id').value = id;
+            document.getElementById('edit-school-name').value = name;
+            document.getElementById('edit-school-desc').value = desc;
 
             const radio = document.querySelector(`input[name="edit_logo_type"][value="${logoType}"]`);
             if (radio) {
@@ -936,32 +896,7 @@ function renderAdminSchoolsList(schools) {
                 radio.dispatchEvent(new Event('change'));
             }
 
-            if (logoType === 'upload' || logoType === 'url') {
-                document.getElementById('edit-school-icon-url').value = logoUrl;
-            } else {
-                document.getElementById('edit-school-icon-emoji').value = logoUrl;
-            }
-
-            document.getElementById('edit-school-modal').classList.remove('hidden');
-        };
-    });
-
-    document.querySelectorAll('.btn-delete-school').forEach(btn => {
-        btn.onclick = async () => {
-            if (confirm('តើអ្នកពិតជាចង់លុបសាលារៀននេះមែនទេ?')) {
-                try {
-                    const res = await API.request(`/schools/${btn.dataset.id}`, {
-                        method: 'DELETE'
-                    });
-                    alert(res.message || 'លុបសាលារៀនបានជោគជ័យ!');
-
-                    const schools = await API.getSchools();
-                    renderAdminSchoolsList(schools);
-                    loadQCMSubjects();
-                } catch (err) {
-                    alert('មានបញ្ហាក្នុងការលុប: ' + err.message);
-                }
-            }
+            document.getElementById('edit-school-modal')?.classList.remove('hidden');
         };
     });
 }
@@ -974,15 +909,7 @@ function renderAdminSubjectsList(subjects, getParentId) {
     const parentFolders = subjects.filter(s => getParentId(s) === null);
 
     parentFolders.forEach(folder => {
-        const level1Children = subjects.filter(s => getParentId(s) === parseInt(folder.id));
-
-        const schoolBadge = folder.school_id
-            ? `<span class="text-[10px] bg-purple-100 text-purple-700 px-2 py-0.5 rounded-md ml-2">សាលា ID: ${folder.school_id}</span>`
-            : `<span class="text-[10px] bg-slate-100 text-slate-500 px-2 py-0.5 rounded-md ml-2">គ្មានសាលា</span>`;
-
-        const typeBadge = String(folder.type || '').trim().toLowerCase() === 'video'
-            ? `<span class="text-[10px] bg-orange-100 text-orange-700 px-2 py-0.5 rounded-md ml-2">វីដេអូ</span>`
-            : `<span class="text-[10px] bg-blue-100 text-blue-700 px-2 py-0.5 rounded-md ml-2">QCM</span>`;
+        const level1Children = subjects.filter(s => getParentId(s) === parseInt(folder.id, 10));
 
         adminListHtml += `
             <div class="mb-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-4 shadow-sm">
@@ -990,33 +917,31 @@ function renderAdminSubjectsList(subjects, getParentId) {
                     <div class="flex items-center gap-3">
                         <span id="admin-arrow-${folder.id}" class="text-sm font-bold text-slate-500 transition-transform">▼</span>
                         <div>
-                            <p class="font-bold text-sm text-slate-900 dark:text-white flex items-center">📁 ${folder.name} (ID: ${folder.id}) ${schoolBadge} ${typeBadge}</p>
-                            <span class="text-xs text-slate-500">Folder មេ (${level1Children.length} ថ្នាក់កូន)</span>
+                            <p class="font-bold text-sm text-slate-900 dark:text-white">📁 ${folder.name} (ID: ${folder.id})</p>
                         </div>
                     </div>
                     <div class="flex items-center gap-2 shrink-0">
-                        <button type="button" data-id="${folder.id}" data-name="${folder.name}" data-parent="" class="btn-edit-subject px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition">✏️ កែឈ្មោះ</button>
+                        <button type="button" data-id="${folder.id}" data-name="${folder.name}" data-parent="" class="btn-edit-subject px-3 py-1.5 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition">✏️ កែ</button>
                         <button type="button" data-id="${folder.id}" class="btn-delete-subject px-3 py-1.5 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition">🗑️ លុប</button>
                     </div>
                 </div>
-
                 <div id="admin-folder-container-${folder.id}" class="hidden pt-3 mt-3 border-t border-slate-100 dark:border-slate-700 space-y-2">
         `;
 
         if (level1Children.length > 0) {
             level1Children.forEach(l1 => {
-                const level2Children = subjects.filter(s => getParentId(s) === parseInt(l1.id));
+                const level2Children = subjects.filter(s => getParentId(s) === parseInt(l1.id, 10));
 
                 adminListHtml += `
                     <div class="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-lg border border-slate-200 dark:border-slate-700 ml-4">
                         <div class="flex items-center justify-between">
                             <div class="flex items-center gap-2">
-                                <span>📂</span>
+                                <span>📁</span>
                                 <span class="font-semibold text-xs text-slate-800 dark:text-slate-200">${l1.name} (ID: ${l1.id})</span>
                             </div>
                             <div class="flex items-center gap-1">
-                                <button type="button" data-id="${l1.id}" data-name="${l1.name}" data-parent="${folder.id}" class="btn-edit-subject px-2.5 py-1 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded text-[11px] font-bold transition">✏️ កែ</button>
-                                <button type="button" data-id="${l1.id}" class="btn-delete-subject px-2.5 py-1 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded text-[11px] font-bold transition">🗑️ លុប</button>
+                                <button type="button" data-id="${l1.id}" data-name="${l1.name}" data-parent="${folder.id}" class="btn-edit-subject px-2.5 py-1 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded text-[11px] font-bold transition">✏️</button>
+                                <button type="button" data-id="${l1.id}" class="btn-delete-subject px-2.5 py-1 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded text-[11px] font-bold transition">🗑️</button>
                             </div>
                         </div>
                 `;
@@ -1042,14 +967,9 @@ function renderAdminSubjectsList(subjects, getParentId) {
 
                 adminListHtml += `</div>`;
             });
-        } else {
-            adminListHtml += `<p class="text-xs text-slate-400 py-1 ml-4">គ្មាន Folder កូននៅខាងក្នុងទេ</p>`;
         }
 
-        adminListHtml += `
-                </div>
-            </div>
-        `;
+        adminListHtml += `</div></div>`;
     });
 
     adminSubjectsList.innerHTML = adminListHtml || `<p class="text-sm text-slate-400 text-center py-4">មិនទាន់មានទិន្នន័យទេ</p>`;
@@ -1080,41 +1000,15 @@ function renderAdminSubjectsList(subjects, getParentId) {
             }
         };
     });
-
-    document.querySelectorAll('.btn-edit-subject').forEach(btn => {
-        btn.onclick = async (e) => {
-            e.stopPropagation();
-            const id = btn.dataset.id;
-            const oldName = btn.dataset.name;
-            const oldParentId = btn.dataset.parent;
-
-            const newName = prompt('សូមបញ្ចូលឈ្មោះមុខវិជ្ជាថ្មី:', oldName);
-
-            if (newName && newName.trim() !== "" && newName !== oldName) {
-                try {
-                    const res = await API.updateSubject(id, newName.trim(), oldParentId || null);
-                    alert(res.message);
-                    loadQCMSubjects();
-                    loadLessons();
-                } catch (err) {
-                    alert('មានបញ្ហាក្នុងការកែឈ្មោះ: ' + err.message);
-                }
-            }
-        };
-    });
 }
 
-// ៧. ទាញយកសំណួរ QCM
 async function startExam(subjectId) {
-    const user = JSON.parse(localStorage.getItem('medi_user'));
+    const user = JSON.parse(localStorage.getItem('medi_user') || 'null');
     const token = localStorage.getItem('token');
 
     if (!token || !user) {
         alert('សូមចូលប្រព័ន្ធ (Login) ជាមុនសិន ទើបអាចធ្វើតេស្ត QCM បាន!');
-        const loginBtn = document.getElementById('btn-open-login');
-        if (loginBtn) {
-            loginBtn.click();
-        }
+        document.getElementById('btn-open-login')?.click();
         return;
     }
 
@@ -1128,17 +1022,17 @@ async function startExam(subjectId) {
         skippedQuestions = [];
 
         localStorage.setItem('exam_state', JSON.stringify({
-            subjectId: subjectId,
-            questions: questions,
+            subjectId,
+            questions,
             answers: {},
             currentIndex: 0,
             skippedQuestions: []
         }));
 
-        document.getElementById('school-card-view').classList.add('hidden');
-        document.getElementById('school-details-view').classList.add('hidden');
-        document.getElementById('qcm-exam-view').classList.remove('hidden');
-        document.getElementById('qcm-result-view').classList.add('hidden');
+        document.getElementById('school-card-view')?.classList.add('hidden');
+        document.getElementById('school-details-view')?.classList.add('hidden');
+        document.getElementById('qcm-exam-view')?.classList.remove('hidden');
+        document.getElementById('qcm-result-view')?.classList.add('hidden');
 
         renderQuestion();
     } catch (e) { alert(e.message); }
@@ -1159,21 +1053,8 @@ function renderQuestion() {
 
     document.querySelectorAll('.opt-btn').forEach(btn => {
         btn.onclick = () => {
-            activeExam.answers[q.id] = parseInt(btn.dataset.id);
-
-            const skippedIndex = skippedQuestions.indexOf(activeExam.currentIndex);
-            if (skippedIndex > -1) {
-                skippedQuestions.splice(skippedIndex, 1);
-            }
-
-            localStorage.setItem('exam_state', JSON.stringify({
-                subjectId: activeExam.subjectId,
-                questions: activeExam.questions,
-                answers: activeExam.answers,
-                currentIndex: activeExam.currentIndex,
-                skippedQuestions: skippedQuestions
-            }));
-
+            activeExam.answers[q.id] = parseInt(btn.dataset.id, 10);
+            localStorage.setItem('exam_state', JSON.stringify({ ...activeExam, skippedQuestions }));
             renderQuestion();
         };
     });
@@ -1181,7 +1062,6 @@ function renderQuestion() {
     document.getElementById('btn-prev-q').disabled = currentIndex === 0;
     document.getElementById('btn-next-q').classList.toggle('hidden', currentIndex === questions.length - 1);
     document.getElementById('btn-submit-qcm').classList.toggle('hidden', currentIndex !== questions.length - 1);
-
     renderQuestionGrid();
 }
 
@@ -1189,52 +1069,38 @@ function renderQuestionGrid() {
     const grid = document.getElementById('question-number-grid');
     if (!grid) return;
 
+    if (!activeExam.visited) activeExam.visited = {};
+    activeExam.visited[activeExam.currentIndex] = true;
+
     grid.innerHTML = activeExam.questions.map((q, idx) => {
         const isAnswered = activeExam.answers[q.id] !== undefined;
-        const isSkipped = skippedQuestions.includes(idx);
         const isActive = idx === activeExam.currentIndex;
+        const isVisited = activeExam.visited[idx];
 
-        let btnClass = "";
-        if (isAnswered || isActive) {
-            btnClass = 'bg-brand-600 text-white shadow-md font-bold border border-brand-700';
-        } else if (isSkipped) {
-            btnClass = 'bg-red-500 text-white shadow-sm font-bold border border-red-600 hover:bg-red-600';
+        let btnClass = '';
+        if (isActive) {
+            btnClass = 'bg-brand-600 text-white shadow-md font-bold ring-2 ring-brand-400';
+        } else if (isAnswered) {
+            btnClass = 'bg-brand-100 dark:bg-brand-900 text-brand-700 dark:text-brand-300 font-semibold';
+        } else if (isVisited) {
+            btnClass = 'bg-red-100 dark:bg-red-900/60 text-red-600 dark:text-red-300 border border-red-300 font-semibold';
         } else {
-            btnClass = 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-2 border-slate-300 dark:border-slate-600 font-semibold hover:bg-slate-50';
+            btnClass = 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600';
         }
 
-        return `
-            <button type="button" data-index="${idx}" class="question-nav-btn w-9 h-9 rounded-lg text-sm flex items-center justify-center transition-all ${btnClass}">
-                ${idx + 1}
-            </button>
-        `;
+        return `<button type="button" data-index="${idx}" class="question-nav-btn w-9 h-9 rounded-lg text-sm flex items-center justify-center transition-all ${btnClass}">${idx + 1}</button>`;
     }).join('');
 
     document.querySelectorAll('.question-nav-btn').forEach(btn => {
         btn.onclick = () => {
-            const targetIndex = parseInt(btn.dataset.index);
-            const currentQ = activeExam.questions[activeExam.currentIndex];
-            if (activeExam.answers[currentQ.id] === undefined) {
-                if (!skippedQuestions.includes(activeExam.currentIndex)) {
-                    skippedQuestions.push(activeExam.currentIndex);
-                }
-            }
-
-            activeExam.currentIndex = targetIndex;
-            localStorage.setItem('exam_state', JSON.stringify({
-                subjectId: activeExam.subjectId,
-                questions: activeExam.questions,
-                answers: activeExam.answers,
-                currentIndex: activeExam.currentIndex,
-                skippedQuestions: skippedQuestions
-            }));
-
+            activeExam.currentIndex = parseInt(btn.dataset.index, 10);
+            activeExam.visited[activeExam.currentIndex] = true;
+            localStorage.setItem('exam_state', JSON.stringify({ ...activeExam, skippedQuestions }));
             renderQuestion();
         };
     });
 }
 
-// ៨. Setup Event Listeners
 function setupEvents() {
     const authModal = document.getElementById('auth-modal');
     const modalTitle = document.getElementById('auth-modal-title');
@@ -1247,198 +1113,303 @@ function setupEvents() {
     if (btnOpenLogin) {
         btnOpenLogin.onclick = () => {
             authMode = 'login';
-            modalTitle.innerText = 'ចូលប្រព័ន្ធ';
-            regNameGroup.classList.add('hidden');
-            authPasswordInput.placeholder = 'ពាក្យសម្ងាត់';
-            if (forgotLinkContainer) forgotLinkContainer.classList.remove('hidden');
+            if (modalTitle) modalTitle.innerText = 'ចូលប្រព័ន្ធ';
+            regNameGroup?.classList.add('hidden');
+            if (authPasswordInput) authPasswordInput.placeholder = 'ពាក្យសម្ងាត់';
+            forgotLinkContainer?.classList.remove('hidden');
             if (authSubmitBtn) authSubmitBtn.innerText = 'ចូលប្រព័ន្ធ';
-            authModal.classList.remove('hidden');
+            authModal?.classList.remove('hidden');
         };
     }
 
-    const modalCloseButtons = document.querySelectorAll('[id^="btn-close-"], .btn-close-modal');
-    modalCloseButtons.forEach(btn => {
-        btn.onclick = () => {
-            const modal = btn.closest('.fixed');
-            if (modal) {
-                modal.classList.add('hidden');
-            }
-        };
+    document.querySelectorAll('[id^="btn-close-"], .btn-close-modal').forEach(btn => {
+        btn.onclick = () => btn.closest('.fixed')?.classList.add('hidden');
     });
 
-    document.querySelectorAll('.fixed').forEach(modal => {
-        modal.onclick = (e) => {
-            if (e.target === modal) {
-                modal.classList.add('hidden');
-            }
-        };
-    });
-
-    const schoolLogoRadios = document.querySelectorAll('input[name="logo_type"]');
-    schoolLogoRadios.forEach(radio => {
-        radio.onchange = (e) => {
-            const val = e.target.value;
-            const emojiDiv = document.getElementById('logo-input-emoji');
-            const uploadDiv = document.getElementById('logo-input-upload');
-            const urlDiv = document.getElementById('logo-input-url');
-
-            if (emojiDiv) emojiDiv.classList.add('hidden');
-            if (uploadDiv) uploadDiv.classList.add('hidden');
-            if (urlDiv) urlDiv.classList.add('hidden');
-
-            if (val === 'emoji' && emojiDiv) emojiDiv.classList.remove('hidden');
-            if (val === 'upload' && uploadDiv) uploadDiv.classList.remove('hidden');
-            if (val === 'url' && urlDiv) urlDiv.classList.remove('hidden');
-        };
-    });
-
-    // 🟢 Admin: បន្ថែមមុខវិជ្ជាថ្មី (New Subject)
-    const formAddSubject = document.getElementById('form-add-subject');
-    if (formAddSubject) {
-        formAddSubject.onsubmit = async (e) => {
+    // បន្ថែមគណនីសិស្សថ្មី (Quick Add Student) + Alert លទ្ធផល
+    const formAdminAddStudent = document.getElementById('form-admin-add-student');
+    if (formAdminAddStudent) {
+        formAdminAddStudent.onsubmit = async (e) => {
             e.preventDefault();
 
-            const nameInput =
-                document.getElementById('subject-name') ||
-                document.getElementById('new-subject-name') ||
-                formAddSubject.querySelector('input[type="text"]');
+            const fullName = document.getElementById('admin-student-name')?.value.trim();
+            const email = document.getElementById('admin-student-email')?.value.trim().toLowerCase();
+            const password = document.getElementById('admin-student-password')?.value;
+            const expireDate = document.getElementById('admin-student-expire')?.value;
 
-            const parentSelect =
-                document.getElementById('subject-parent-select') ||
-                document.getElementById('new-folder-parent-id') ||
-                formAddSubject.querySelector('select');
-
-            const schoolSelect =
-                document.getElementById('subject-school-select') ||
-                document.getElementById('new-folder-school-id');
-
-            const name = nameInput ? nameInput.value.trim() : '';
-            const parentId = parentSelect && parentSelect.value ? parentSelect.value : null;
-            const schoolId = schoolSelect && schoolSelect.value ? schoolSelect.value : null;
-
-            if (!name) {
-                return alert('សូមបញ្ចូលឈ្មោះមុខវិជ្ជា!');
+            if (!fullName || !email || !password || !expireDate) {
+                return alert('សូមបំពេញ ឈ្មោះសិស្ស អ៊ីមែល ពាក្យសម្ងាត់ និងថ្ងៃផុតកំណត់ឱ្យបានគ្រប់គ្រាន់!');
             }
 
+            const submitBtn = formAdminAddStudent.querySelector('button[type="submit"]');
+            if (submitBtn) submitBtn.disabled = true;
+
             try {
-                const res = await API.addSubject({
-                    name,
-                    parentId,
-                    schoolId,
-                    type: 'qcm'
+                const res = await API.request('/students', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        full_name: fullName,
+                        name: fullName,
+                        email,
+                        password,
+                        expire_date: expireDate,
+                        expireDate
+                    })
                 });
 
-                alert(res.message || 'បន្ថែមមុខវិជ្ជាថ្មីជោគជ័យ!');
-                formAddSubject.reset();
-                await loadQCMSubjects();
-                await loadLessons();
+                alert(
+                    res.message ||
+                    `✅ បង្កើតគណនីសិស្សថ្មីបានជោគជ័យ!\n` +
+                    `ឈ្មោះ៖ ${fullName}\n` +
+                    `អ៊ីមែល៖ ${email}\n` +
+                    `ថ្ងៃផុតកំណត់៖ ${expireDate}`
+                );
+                formAdminAddStudent.reset();
             } catch (err) {
-                alert('មានបញ្ហាក្នុងការបន្ថែមមុខវិជ្ជា: ' + err.message);
+                alert('❌ មានបញ្ហាបង្កើតគណនីសិស្ស៖ ' + (err.message || 'Unknown error'));
+            } finally {
+                if (submitBtn) submitBtn.disabled = false;
             }
         };
     }
 
-    // 🟢 Admin: បង្កើត Folder មេរៀនវីដេអូថ្មី (Add Video Folder)
-    const formAddVideoFolder = document.getElementById('form-add-video-folder');
-    if (formAddVideoFolder) {
-        formAddVideoFolder.onsubmit = async (e) => {
+    const formEditLesson = document.getElementById('form-edit-lesson');
+    if (formEditLesson) {
+        formEditLesson.onsubmit = async (e) => {
             e.preventDefault();
+            const id = document.getElementById('edit-lesson-id')?.value;
+            const title = document.getElementById('edit-lesson-title')?.value.trim();
+            const subjectId = parseInt(document.getElementById('edit-lesson-subject')?.value, 10);
+            const rawUrl = document.getElementById('edit-lesson-video-url')?.value.trim();
 
-            const nameInput =
-                document.getElementById('video-folder-name') ||
-                document.getElementById('new-video-folder-name') ||
-                formAddVideoFolder.querySelector('input[type="text"]');
-
-            const name = nameInput ? nameInput.value.trim() : '';
-
-            if (!name) {
-                return alert('សូមបញ្ចូលឈ្មោះ Folder មេរៀនវីដេអូ!');
+            if (!id || !title || !rawUrl) {
+                return alert('សូមបំពេញព័ត៌មានមេរៀនវីដេអូឱ្យបានគ្រប់គ្រាន់!');
             }
+
+            const videoUrl = getYouTubeEmbedUrl(rawUrl);
 
             try {
-                const res = await API.addSubject({
-                    name,
-                    parentId: null,
-                    schoolId: null,
-                    type: 'video'
+                const res = await API.request(`/lessons/${id}`, {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                        title,
+                        subject_id: subjectId,
+                        subjectId,
+                        video_url: videoUrl,
+                        videoUrl
+                    })
                 });
-
-                alert(res.message || 'បង្កើត Folder មេរៀនវីដេអូថ្មីជោគជ័យ!');
-                formAddVideoFolder.reset();
-                await loadLessons();
-                await loadQCMSubjects();
-            } catch (err) {
-                alert('មានបញ្ហាក្នុងការបង្កើត Folder វីដេអូ: ' + err.message);
-            }
-        };
-    }
-
-    // 🟢 Admin: បន្ថែមសាលារៀនថ្មី (New School)
-    const formAddSchool = document.getElementById('form-add-school');
-    if (formAddSchool) {
-        formAddSchool.onsubmit = async (e) => {
-            e.preventDefault();
-            const name = document.getElementById('school-name').value.trim();
-            const description = document.getElementById('school-desc').value.trim();
-
-            const logoTypeEl = document.querySelector('input[name="logo_type"]:checked');
-            const logoType = logoTypeEl ? logoTypeEl.value : 'emoji';
-
-            let logoUrl = '';
-            if (logoType === 'emoji') {
-                logoUrl = document.getElementById('school-icon-emoji').value.trim() || '🏫';
-            } else if (logoType === 'url') {
-                logoUrl = document.getElementById('school-icon-url').value.trim() || '🏫';
-            } else if (logoType === 'upload') {
-                const fileInput = document.getElementById('school-icon-file');
-                if (fileInput && fileInput.files[0]) {
-                    logoUrl = await toBase64(fileInput.files[0]);
-                } else {
-                    logoUrl = '🏫';
-                }
-            }
-
-            if (!name) {
-                return alert('សូមបញ្ចូលឈ្មោះសាលារៀន!');
-            }
-
-            try {
-                const res = await API.addSchool({
-                    name,
-                    description,
-                    logo_type: logoType,
-                    logo_url: logoUrl
-                });
-
-                alert(res.message || 'បង្កើតសាលារៀនថ្មីបានជោគជ័យ!');
-                formAddSchool.reset();
-                await loadQCMSubjects();
+                alert(res.message || 'កែប្រែមេរៀនវីដេអូបានជោគជ័យ!');
+                document.getElementById('edit-lesson-modal')?.classList.add('hidden');
+                loadLessons();
             } catch (err) {
                 alert('មានបញ្ហា: ' + err.message);
             }
         };
     }
 
-    // Form Submit Login
+    const btnCancelEdit = document.getElementById('btn-cancel-edit');
+    if (btnCancelEdit) {
+        btnCancelEdit.onclick = () => {
+            document.getElementById('edit-lesson-modal')?.classList.add('hidden');
+        };
+    }
+
+    const formAddSchool = document.getElementById('form-add-school');
+    if (formAddSchool) {
+        formAddSchool.onsubmit = async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('school-name').value.trim();
+            const description = document.getElementById('school-desc').value.trim();
+            const logoType = document.querySelector('input[name="logo_type"]:checked')?.value || 'emoji';
+
+            let logoUrl = logoType === 'emoji'
+                ? (document.getElementById('school-icon-emoji').value.trim() || '🏫')
+                : document.getElementById('school-icon-url').value.trim();
+            if (logoType === 'upload') {
+                const fileInput = document.getElementById('school-icon-file');
+                if (fileInput && fileInput.files[0]) logoUrl = await toBase64(fileInput.files[0]);
+            }
+
+            try {
+                const res = await API.request('/schools', {
+                    method: 'POST',
+                    body: JSON.stringify({ name, description, logo_type: logoType, logo_url: logoUrl })
+                });
+                alert(res.message || 'បង្កើតសាលារៀនជោគជ័យ!');
+                formAddSchool.reset();
+                loadQCMSubjects();
+            } catch (err) { alert('មានបញ្ហា: ' + err.message); }
+        };
+    }
+
+    const formAddFolderSchool = document.getElementById('form-add-folder-school');
+    if (formAddFolderSchool) {
+        formAddFolderSchool.onsubmit = async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('new-folder-name').value.trim();
+            const parentId = document.getElementById('new-folder-parent-id').value;
+            const schoolId = document.getElementById('new-folder-school-id').value;
+
+            if (!name) return alert('សូមបញ្ចូលឈ្មោះ Folder!');
+
+            try {
+                const res = await API.request('/subjects', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        name,
+                        parentId: parentId ? parseInt(parentId, 10) : null,
+                        schoolId: schoolId ? parseInt(schoolId, 10) : null,
+                        type: 'qcm'
+                    })
+                });
+                alert(res.message || 'បង្កើត Folder បានជោគជ័យ!');
+                formAddFolderSchool.reset();
+                loadQCMSubjects();
+            } catch (err) { alert('មានបញ្ហា: ' + err.message); }
+        };
+    }
+
+    const formAddSubject = document.getElementById('form-add-subject');
+    if (formAddSubject) {
+        formAddSubject.onsubmit = async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('subject-name-input').value.trim();
+            const parentId = document.getElementById('subject-parent-select').value;
+
+            if (!name) return alert('សូមបញ្ចូលឈ្មោះមុខវិជ្ជា!');
+
+            try {
+                const res = await API.request('/subjects', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        name,
+                        parentId: parentId ? parseInt(parentId, 10) : null,
+                        schoolId: null,
+                        type: 'qcm'
+                    })
+                });
+                alert(res.message || 'បង្កើតមុខវិជ្ជាថ្មីបានជោគជ័យ!');
+                formAddSubject.reset();
+                loadQCMSubjects();
+            } catch (err) { alert('មានបញ្ហា: ' + err.message); }
+        };
+    }
+
+    const formAddVideoFolder = document.getElementById('form-add-video-folder');
+    if (formAddVideoFolder) {
+        formAddVideoFolder.onsubmit = async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('video-folder-name').value.trim();
+            if (!name) return alert('សូមបញ្ចូលឈ្មោះ Folder វីដេអូ!');
+
+            try {
+                const res = await API.request('/subjects', {
+                    method: 'POST',
+                    body: JSON.stringify({ name, parentId: null, schoolId: null, type: 'video' })
+                });
+                alert(res.message || 'បង្កើត Folder វីដេអូជោគជ័យ!');
+                formAddVideoFolder.reset();
+                loadLessons();
+            } catch (err) { alert('មានបញ្ហា: ' + err.message); }
+        };
+    }
+
+    const formInlineAddLesson = document.getElementById('form-inline-add-lesson');
+    if (formInlineAddLesson) {
+        formInlineAddLesson.onsubmit = async (e) => {
+            e.preventDefault();
+            const subjectId = document.getElementById('inline-lesson-subject-id')?.value || window.activeVideoFolderId;
+            const title = document.getElementById('inline-lesson-title')?.value.trim();
+            const rawUrl = document.getElementById('inline-lesson-url')?.value.trim();
+
+            if (!subjectId) {
+                return alert('រកមិនឃើញ ID របស់ Folder ទេ! សូមបិទហើយចុចចូល Folder វិញម្តងទៀត។');
+            }
+            if (!title || !rawUrl) {
+                return alert('សូមបំពេញចំណងជើង និង Link វីដេអូឱ្យបានគ្រប់គ្រាន់!');
+            }
+
+            const videoUrl = getYouTubeEmbedUrl(rawUrl);
+            const parsedId = parseInt(subjectId, 10);
+
+            try {
+                const res = await API.request('/lessons', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        subject_id: parsedId,
+                        subjectId: parsedId,
+                        folder_id: parsedId,
+                        title,
+                        video_url: videoUrl,
+                        videoUrl,
+                        video_type: 'embed'
+                    })
+                });
+
+                alert(res.message || 'បន្ថែមវីដេអូមេរៀនបានជោគជ័យ!');
+                formInlineAddLesson.reset();
+                document.getElementById('inline-add-lesson-modal')?.classList.add('hidden');
+                loadLessons();
+            } catch (err) {
+                alert('មានបញ្ហា: ' + err.message);
+            }
+        };
+    }
+
+    const formAddLesson = document.getElementById('form-add-lesson');
+    if (formAddLesson) {
+        formAddLesson.onsubmit = async (e) => {
+            e.preventDefault();
+            const title = document.getElementById('lesson-title')?.value.trim();
+            const subjectId = parseInt(document.getElementById('lesson-select-subject')?.value, 10);
+            const rawUrl = document.getElementById('lesson-video-url')?.value.trim();
+
+            if (!title || !subjectId || !rawUrl) {
+                return alert('សូមបំពេញព័ត៌មានមេរៀនវីដេអូឱ្យបានគ្រប់គ្រាន់!');
+            }
+
+            const videoUrl = getYouTubeEmbedUrl(rawUrl);
+
+            try {
+                const res = await API.request('/lessons', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        subject_id: subjectId,
+                        subjectId,
+                        folder_id: subjectId,
+                        title,
+                        video_url: videoUrl,
+                        videoUrl,
+                        video_type: 'embed'
+                    })
+                });
+                alert(res.message || 'បន្ថែមវីដេអូមេរៀនបានជោគជ័យ!');
+                formAddLesson.reset();
+                loadLessons();
+            } catch (err) {
+                alert('មានបញ្ហា: ' + err.message);
+            }
+        };
+    }
+
     const formAuth = document.getElementById('form-auth');
     if (formAuth) {
         formAuth.onsubmit = async (e) => {
             e.preventDefault();
             const email = document.getElementById('auth-email').value;
             const password = document.getElementById('auth-password').value;
-
             try {
                 const res = await API.login(email, password);
                 localStorage.setItem('token', res.token);
                 localStorage.setItem('medi_user', JSON.stringify(res.user));
                 renderUserSession();
                 loadLessons();
-                authModal.classList.add('hidden');
+                authModal?.classList.add('hidden');
             } catch (err) { alert(err.message); }
         };
     }
 
-    // Logout
     const btnLogout = document.getElementById('btn-logout');
     if (btnLogout) {
         btnLogout.onclick = () => {
@@ -1450,326 +1421,309 @@ function setupEvents() {
         };
     }
 
-    // 🟢 Admin: Quick Add Student with Expire Date
-    const formAdminAddStudent = document.getElementById('form-admin-add-student');
-    if (formAdminAddStudent) {
-        formAdminAddStudent.onsubmit = async (e) => {
-            e.preventDefault();
-            const name = document.getElementById('admin-student-name').value.trim();
-            const email = document.getElementById('admin-student-email').value.trim();
-            const password = document.getElementById('admin-student-password').value.trim();
-            const expireDate = document.getElementById('admin-student-expire').value;
+    const btnPrevQ = document.getElementById('btn-prev-q');
+    if (btnPrevQ) btnPrevQ.onclick = () => { if (activeExam.currentIndex > 0) { activeExam.currentIndex--; renderQuestion(); } };
 
-            if (!name || !email || !password || !expireDate) {
-                return alert('សូមបំពេញព័ត៌មានឱ្យបានគ្រប់គ្រាន់!');
+    const btnNextQ = document.getElementById('btn-next-q');
+    if (btnNextQ) btnNextQ.onclick = () => {
+        if (activeExam.currentIndex < activeExam.questions.length - 1) { activeExam.currentIndex++; renderQuestion(); }
+    };
+
+    const btnExitExam = document.getElementById('btn-exit-exam');
+    if (btnExitExam) btnExitExam.onclick = () => {
+        localStorage.removeItem('exam_state');
+        document.getElementById('qcm-exam-view')?.classList.add('hidden');
+        document.getElementById('school-details-view')?.classList.remove('hidden');
+    };
+
+    document.querySelectorAll('.logo-type-radio').forEach(radio => {
+        radio.onchange = (e) => {
+            const val = e.target.value;
+            document.querySelectorAll('.logo-input-section').forEach(sec => sec.classList.add('hidden'));
+
+            if (val === 'emoji') {
+                document.getElementById('logo-input-emoji')?.classList.remove('hidden');
+            } else if (val === 'upload') {
+                document.getElementById('logo-input-upload')?.classList.remove('hidden');
+            } else if (val === 'url') {
+                document.getElementById('logo-input-url')?.classList.remove('hidden');
+            }
+        };
+    });
+
+    const formEditSchool = document.getElementById('form-edit-school');
+    if (formEditSchool) {
+        formEditSchool.onsubmit = async (e) => {
+            e.preventDefault();
+            const id = document.getElementById('edit-school-id').value;
+            const name = document.getElementById('edit-school-name').value.trim();
+            const description = document.getElementById('edit-school-desc').value.trim();
+            const logoType = document.querySelector('input[name="edit_logo_type"]:checked')?.value || 'emoji';
+
+            let logoUrl = logoType === 'emoji'
+                ? (document.getElementById('edit-school-icon-emoji').value.trim() || '🏫')
+                : document.getElementById('edit-school-icon-url').value.trim();
+            if (logoType === 'upload') {
+                const fileInput = document.getElementById('edit-school-icon-file');
+                if (fileInput && fileInput.files[0]) logoUrl = await toBase64(fileInput.files[0]);
             }
 
             try {
-                const res = await API.request('/admin/students', {
-                    method: 'POST',
-                    body: JSON.stringify({ name, email, password, expire_date: expireDate, role: 'student' })
+                const res = await API.request(`/schools/${id}`, {
+                    method: 'PUT',
+                    body: JSON.stringify({ name, description, logo_type: logoType, logo_url: logoUrl })
                 });
+                alert(res.message || 'កែប្រែសាលារៀនបានជោគជ័យ!');
+                document.getElementById('edit-school-modal')?.classList.add('hidden');
 
-                alert(res.message || 'បង្កើតគណនីសិស្ស និងកំណត់ថ្ងៃផុតកំណត់បានជោគជ័យ!');
-                formAdminAddStudent.reset();
+                const schools = await API.getSchools();
+                renderAdminSchoolsList(schools);
+                loadQCMSubjects();
             } catch (err) {
                 alert('មានបញ្ហា: ' + err.message);
             }
         };
     }
 
-    // Exam Nav Buttons
-    const btnPrevQ = document.getElementById('btn-prev-q');
-    if (btnPrevQ) {
-        btnPrevQ.onclick = () => {
-            if (activeExam.currentIndex > 0) {
-                activeExam.currentIndex--;
-                localStorage.setItem('exam_state', JSON.stringify({ ...activeExam, skippedQuestions }));
-                renderQuestion();
+    const btnCancelEditSchool = document.getElementById('btn-cancel-edit-school');
+    if (btnCancelEditSchool) {
+        btnCancelEditSchool.onclick = () => {
+            document.getElementById('edit-school-modal')?.classList.add('hidden');
+        };
+    }
+
+    const btnCloseEditSchoolModal = document.getElementById('btn-close-edit-school-modal');
+    if (btnCloseEditSchoolModal) {
+        btnCloseEditSchoolModal.onclick = () => {
+            document.getElementById('edit-school-modal')?.classList.add('hidden');
+        };
+    }
+
+    document.querySelectorAll('.edit-logo-type-radio').forEach(radio => {
+        radio.onchange = (e) => {
+            const val = e.target.value;
+            document.querySelectorAll('.edit-logo-input-section').forEach(sec => sec.classList.add('hidden'));
+
+            if (val === 'emoji') {
+                document.getElementById('edit-logo-input-emoji')?.classList.remove('hidden');
+            } else if (val === 'upload') {
+                document.getElementById('edit-logo-input-upload')?.classList.remove('hidden');
+            } else if (val === 'url') {
+                document.getElementById('edit-logo-input-url')?.classList.remove('hidden');
+            }
+        };
+    });
+
+    const formAddQcm = document.getElementById('form-add-qcm');
+    if (formAddQcm) {
+        formAddQcm.onsubmit = async (e) => {
+            e.preventDefault();
+
+            const subjectId = document.getElementById('qcm-select-subject')?.value;
+            const questionText = document.getElementById('qcm-question-text')?.value.trim();
+            const explanation = document.getElementById('qcm-explanation')?.value.trim() || '';
+
+            if (!subjectId) return alert('សូមជ្រើសរើសមុខវិជ្ជាជាមុនសិន!');
+            if (!questionText) return alert('សូមបំពេញខ្លឹមសារសំណួរ!');
+
+            const optInputs = document.querySelectorAll('.qcm-opt-input');
+            const options = [];
+            let correctIndex = 0;
+
+            document.querySelectorAll('input[name="correct_opt"]').forEach((radio, idx) => {
+                if (radio.checked) correctIndex = idx;
+            });
+
+            optInputs.forEach((input, idx) => {
+                options.push({
+                    option_text: input.value.trim(),
+                    is_correct: idx === correctIndex ? 1 : 0
+                });
+            });
+
+            if (options.some(opt => !opt.option_text)) {
+                return alert('សូមបំពេញជម្រើសចម្លើយឱ្យបានគ្រប់ទាំង ៤!');
+            }
+
+            try {
+                const res = await API.request('/qcm/questions', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        subjectId: parseInt(subjectId, 10),
+                        questionText,
+                        explanation,
+                        options
+                    })
+                });
+
+                alert(res.message || 'បន្ថែមសំណួរ QCM បានជោគជ័យ!');
+                formAddQcm.reset();
+                loadAdminQuestions(subjectId);
+                loadQCMSubjects();
+            } catch (err) {
+                alert('មានបញ្ហា: ' + err.message);
             }
         };
     }
 
-    const btnNextQ = document.getElementById('btn-next-q');
-    if (btnNextQ) {
-        btnNextQ.onclick = () => {
-            const currentQ = activeExam.questions[activeExam.currentIndex];
-            const isAnswered = activeExam.answers[currentQ.id] !== undefined;
+    const adminFilterSubject = document.getElementById('admin-filter-subject');
+    if (adminFilterSubject) {
+        adminFilterSubject.onchange = (e) => {
+            if (e.target.value) loadAdminQuestions(e.target.value);
+        };
+    }
 
-            if (!isAnswered) {
-                if (!skippedQuestions.includes(activeExam.currentIndex)) {
-                    skippedQuestions.push(activeExam.currentIndex);
+    const adminSearchQuestion = document.getElementById('admin-search-question');
+    if (adminSearchQuestion) {
+        adminSearchQuestion.oninput = () => {
+            const subjectId = adminFilterSubject ? adminFilterSubject.value : '';
+            if (subjectId) loadAdminQuestions(subjectId);
+        };
+    }
+
+    const btnImportExcel = document.getElementById('btn-import-excel');
+    if (btnImportExcel) {
+        btnImportExcel.onclick = async () => {
+            const subjectSelectId = document.getElementById('excel-import-subject-id')?.value;
+            const fileInput = document.getElementById('excel-file-input');
+
+            if (!subjectSelectId) return alert('សូមជ្រើសរើសមុខវិជ្ជាជាមុនសិន!');
+            if (!fileInput || !fileInput.files[0]) return alert('សូមជ្រើសរើស Excel File (.xlsx, .xls)!');
+
+            const file = fileInput.files[0];
+            const reader = new FileReader();
+
+            reader.onload = async (e) => {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    const firstSheetName = workbook.SheetNames[0];
+                    const worksheet = workbook.Sheets[firstSheetName];
+                    const jsonRows = XLSX.utils.sheet_to_json(worksheet);
+
+                    if (!jsonRows || jsonRows.length === 0) {
+                        return alert('មិនមានទិន្នន័យនៅក្នុង Excel File នេះទេ!');
+                    }
+
+                    const questionsToImport = jsonRows.map(row => {
+                        const correctOptLetter = String(row.correct_option || 'A').trim().toUpperCase();
+                        let correctIdx = 0;
+                        if (correctOptLetter === 'B') correctIdx = 1;
+                        else if (correctOptLetter === 'C') correctIdx = 2;
+                        else if (correctOptLetter === 'D') correctIdx = 3;
+
+                        return {
+                            subjectId: parseInt(subjectSelectId, 10),
+                            questionText: String(row.question_text || '').trim(),
+                            explanation: String(row.explanation || '').trim(),
+                            options: [
+                                { option_text: String(row.option_a || '').trim(), is_correct: correctIdx === 0 ? 1 : 0 },
+                                { option_text: String(row.option_b || '').trim(), is_correct: correctIdx === 1 ? 1 : 0 },
+                                { option_text: String(row.option_c || '').trim(), is_correct: correctIdx === 2 ? 1 : 0 },
+                                { option_text: String(row.option_d || '').trim(), is_correct: correctIdx === 3 ? 1 : 0 }
+                            ]
+                        };
+                    });
+
+                    const res = await API.request('/qcm/questions/bulk', {
+                        method: 'POST',
+                        body: JSON.stringify({ questions: questionsToImport })
+                    });
+
+                    alert(res.message || 'Import សំណួរពី Excel បានជោគជ័យ!');
+                    fileInput.value = '';
+                    loadAdminQuestions(subjectSelectId);
+                    loadQCMSubjects();
+                } catch (err) {
+                    alert('មានបញ្ហាពេលអាន Excel File: ' + err.message);
                 }
-            }
+            };
 
-            if (activeExam.currentIndex < activeExam.questions.length - 1) {
-                activeExam.currentIndex++;
-                localStorage.setItem('exam_state', JSON.stringify({ ...activeExam, skippedQuestions }));
-                renderQuestion();
-            }
-        };
-    }
-
-    const btnExitExam = document.getElementById('btn-exit-exam');
-    if (btnExitExam) {
-        btnExitExam.onclick = () => {
-            localStorage.removeItem('exam_state');
-            document.getElementById('qcm-exam-view').classList.add('hidden');
-            document.getElementById('school-details-view').classList.remove('hidden');
+            reader.readAsArrayBuffer(file);
         };
     }
 
     const btnSubmitQcm = document.getElementById('btn-submit-qcm');
     if (btnSubmitQcm) {
-        btnSubmitQcm.onclick = () => {
-            const unansweredCount = activeExam.questions.filter(q => activeExam.answers[q.id] === undefined).length;
+        btnSubmitQcm.onclick = async () => {
+            if (!confirm('តើអ្នកពិតជាចង់បញ្ជាក់បញ្ចប់ការប្រឡងនេះមែនទេ?')) return;
 
-            if (unansweredCount > 0) {
-                return alert(`អ្នកមិនទាន់ឆ្លើយសំណួរចំនួន ${unansweredCount} នៅឡើយទេ! សូមឆ្លើយឱ្យគ្រប់មុននឹងបញ្ចប់។`);
-            }
-
-            let score = 0;
             const { questions, answers } = activeExam;
+            let score = 0;
+            const reviewDetails = [];
 
             questions.forEach(q => {
+                const userSelectedOptId = answers[q.id];
                 const correctOpt = q.options.find(o => o.is_correct === 1 || o.is_correct === true);
-                if (correctOpt && answers[q.id] === correctOpt.id) {
-                    score++;
-                }
+                const isCorrect = userSelectedOptId !== undefined && correctOpt && userSelectedOptId === correctOpt.id;
+
+                if (isCorrect) score++;
+
+                reviewDetails.push({
+                    questionText: q.question_text,
+                    options: q.options,
+                    userSelected: userSelectedOptId,
+                    correctOptionId: correctOpt ? correctOpt.id : null,
+                    explanation: q.explanation,
+                    isCorrect
+                });
             });
 
-            localStorage.removeItem('exam_state');
+            document.getElementById('qcm-exam-view')?.classList.add('hidden');
+            const resultView = document.getElementById('qcm-result-view');
+            if (resultView) {
+                resultView.classList.remove('hidden');
+                document.getElementById('result-score-text').innerText = `${score} / ${questions.length}`;
 
-            document.getElementById('qcm-exam-view').classList.add('hidden');
-            document.getElementById('qcm-result-view').classList.remove('hidden');
-            document.getElementById('result-score-text').innerText = `${score} / ${questions.length}`;
-
-            const reviewContainer = document.getElementById('exam-review-container');
-            if (reviewContainer) {
-                reviewContainer.innerHTML = questions.map((q, idx) => {
-                    const studentAnsId = answers[q.id];
-                    const correctOpt = q.options.find(o => o.is_correct === 1 || o.is_correct === true);
-                    const isCorrect = studentAnsId === correctOpt.id;
-
-                    return `
-                        <div class="p-4 rounded-2xl border ${isCorrect ? 'bg-emerald-50/50 border-emerald-200' : 'bg-red-50/50 border-red-200'} space-y-2">
-                            <div class="flex items-start justify-between gap-2">
-                                <p class="font-bold text-sm text-slate-900">សំណួរទី ${idx + 1}: ${q.question_text}</p>
-                                <span class="px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 ${isCorrect ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}">
-                                    ${isCorrect ? '✓ ត្រឹមត្រូវ' : '✕ មិនត្រឹមត្រូវ'}
-                                </span>
+                const reviewContainer = document.getElementById('exam-review-container');
+                if (reviewContainer) {
+                    reviewContainer.innerHTML = reviewDetails.map((rev, idx) => `
+                        <div class="p-4 rounded-2xl border ${rev.isCorrect ? 'border-emerald-200 bg-emerald-50/50 dark:bg-emerald-950/20' : 'border-red-200 bg-red-50/50 dark:bg-red-950/20'} mb-3">
+                            <p class="font-bold text-sm text-slate-900 dark:text-white mb-2">${idx + 1}. ${rev.questionText}</p>
+                            <div class="space-y-1 text-xs mb-2">
+                                ${rev.options.map(opt => {
+                                    let style = 'text-slate-600 dark:text-slate-300';
+                                    if (opt.id === rev.correctOptionId) style = 'font-bold text-emerald-600 dark:text-emerald-400';
+                                    else if (opt.id === rev.userSelected && !rev.isCorrect) style = 'font-bold text-red-600 dark:text-red-400 line-through';
+                                    return `<div class="${style}">- ${opt.option_text} ${opt.id === rev.correctOptionId ? ' ✓ (ចម្លើយត្រូវ)' : ''}</div>`;
+                                }).join('')}
                             </div>
-
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
-                                <div class="p-2 rounded-xl bg-white border ${isCorrect ? 'border-emerald-200 text-emerald-900 font-semibold' : 'border-red-200 text-red-900'}">
-                                    <b>ចម្លើយរបស់អ្នក:</b> ${q.options.find(o => o.id === studentAnsId)?.option_text || 'មិនបានឆ្លើយ'}
-                                </div>
-                                <div class="p-2 rounded-xl bg-white border border-emerald-200 text-emerald-900 font-semibold">
-                                    <b>ចម្លើយត្រឹមត្រូវ:</b> ${correctOpt ? correctOpt.option_text : ''}
-                                </div>
-                            </div>
-
-                            ${q.explanation ? `
-                                <div class="text-xs text-slate-600 bg-white/80 p-2.5 rounded-xl border border-slate-200 mt-2">
-                                    <b>💡ការពន្យល់:</b> ${q.explanation}
-                                </div>
-                            ` : ''}
+                            ${rev.explanation ? `<p class="text-[11px] text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800 p-2 rounded-lg border dark:border-slate-700">💡 ពន្យល់៖ ${rev.explanation}</p>` : ''}
                         </div>
-                    `;
-                }).join('');
+                    `).join('');
+                }
             }
+
+            localStorage.removeItem('exam_state');
         };
     }
 
     const btnRetakeExam = document.getElementById('btn-retake-exam');
     if (btnRetakeExam) {
         btnRetakeExam.onclick = () => {
-            document.getElementById('qcm-result-view').classList.add('hidden');
-            document.getElementById('school-details-view').classList.remove('hidden');
+            document.getElementById('qcm-result-view')?.classList.add('hidden');
+            document.getElementById('school-card-view')?.classList.remove('hidden');
         };
     }
 
-    // 🟢 Footer Links
-    const infoModal = document.getElementById('info-modal');
-    const infoModalTitle = document.getElementById('info-modal-title');
-    const infoModalContent = document.getElementById('info-modal-content');
-    const btnCloseInfo = document.getElementById('btn-close-info-modal');
-    const btnCloseInfoAction = document.getElementById('btn-close-info-modal-action');
-
-    if (infoModal) {
-        const closeInfo = () => infoModal.classList.add('hidden');
-        if (btnCloseInfo) btnCloseInfo.onclick = closeInfo;
-        if (btnCloseInfoAction) btnCloseInfoAction.onclick = closeInfo;
-        infoModal.onclick = (e) => { if (e.target === infoModal) closeInfo(); };
-    }
-
-    const footerAbout = document.getElementById('footer-about');
-    if (footerAbout) {
-        footerAbout.onclick = () => {
-            infoModalTitle.innerText = 'អំពីយើង (About Us)';
-            infoModalContent.innerHTML = `
-                <p><b>Medi-LMS</b> គឺជាប្រព័ន្ធគ្រប់គ្រងការសិក្សាផ្នែកវេជ្ជសាស្ត្រ និងសុខាភិបាលឌីជីថល ដែលជួយដល់និស្សិត និងអ្នកសិក្សាក្នុងការស្រាវជ្រាវ មើលមេរៀនវីដេអូ និងធ្វើតេស្តសំណួរ QCM យ៉ាងងាយស្រួល។</p>
-                <p class="text-xs text-slate-400">រក្សាសិទ្ធិដោយ © 2026 Medi-LMS.</p>
-            `;
-            infoModal.classList.remove('hidden');
-        };
-    }
-
-    const footerHelp = document.getElementById('footer-help');
-    if (footerHelp) {
-        footerHelp.onclick = () => {
-            infoModalTitle.innerText = 'ជំនួយ (Help & Support)';
-            infoModalContent.innerHTML = `
-                <p>តើអ្នកកំពុងជួបបញ្ហាប្រឈមក្នុងការប្រើប្រាស់មែនទេ?</p>
-                <ul class="list-disc pl-5 space-y-1 text-xs">
-                    <li><b>ការ Login:</b> ប្រើប្រាស់ Email និង Password របស់អ្នក។</li>
-                    <li><b>ការប្រឡង QCM:</b> ជ្រើសរើសសាលា ឆ្នាំសិក្សា និងមុខវិជ្ជាដើម្បីចាប់ផ្តើមធ្វើតេស្ត។</li>
-                    <li><b>វីដេអូមេរៀន:</b> តម្រូវឱ្យ Login ចូលគណនីជាមុនសិនទើបអាចមើលបាន។</li>
-                </ul>
-            `;
-            infoModal.classList.remove('hidden');
-        };
-    }
-
-    const footerPrivacy = document.getElementById('footer-privacy');
-    if (footerPrivacy) {
-        footerPrivacy.onclick = () => {
-            infoModalTitle.innerText = 'គោលការណ៍ភាពឯកជន (Privacy Policy)';
-            infoModalContent.innerHTML = `
-                <p>ពួកយើងយកចិត្តទុកដាក់ខ្ពស់លើសុវត្ថិភាព និងភាពឯកជនរបស់អ្នកប្រើប្រាស់។</p>
-                <p class="text-xs">ទិន្នន័យទាំងអស់ដែលបានបញ្ចូលរួមមាន Email និងប្រវត្តិការប្រឡង គឺត្រូវបានរក្សាទុកដោយសុវត្ថិភាព និងមិនត្រូវបានយកទៅប្រើប្រាស់ខុសគោលបំណងឡើយ។</p>
-            `;
-            infoModal.classList.remove('hidden');
-        };
-    }
-
-    const footerContact = document.getElementById('footer-contact');
-    if (footerContact) {
-        footerContact.onclick = () => {
-            infoModalTitle.innerText = 'ទំនាក់ទំនងពួកយើង (Contact Us)';
-            infoModalContent.innerHTML = `
-                <p>ប្រសិនបើអ្នកមានសំណួរ ឬត្រូវការជំនួយបន្ថែម សូមទាក់ទងមកកាន់ពួកយើងតាមរយៈ៖</p>
-                <div class="p-3 bg-slate-50 dark:bg-slate-900 rounded-xl space-y-3 text-xs">
-                    <p>📧 <b>Email:</b> medi_lms@gmail.com</p>
-                    <p>📞 <b>ទូរស័ព្ទលេខ:</b> +855 96 97 73 429 </p>
-                    <p>🏫 <b>អាសយដ្ឋាន:</b> រាជធានីភ្នំពេញ, ប្រទេសកម្ពុជា</p>
-
-                    <div class="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center gap-3">
-                        <a href="https://t.me/kroengouchimd1" target="_blank" class="flex-1 py-2 px-3 bg-sky-500 text-white rounded-xl text-center font-bold hover:bg-sky-600 transition flex items-center justify-center gap-1.5">
-                            ✈️ Telegram
-                        </a>
-                        <a href="https://www.facebook.com/profile.php?id=61596396487504" target="_blank" class="flex-1 py-2 px-3 bg-blue-600 text-white rounded-xl text-center font-bold hover:bg-blue-700 transition flex items-center justify-center gap-1.5">
-                            📘 Facebook Page
-                        </a>
-                    </div>
-                </div>
-            `;
-            infoModal.classList.remove('hidden');
-        };
-    }
-
-    // 🛡️ ចាប់ Error ទាំងអស់ឱ្យលោត Alert ដើម្បីងាយមើលពេល Deploy
-    window.addEventListener('error', (event) => {
-        if (event && event.message) {
-            alert('JS Error: ' + event.message);
-        }
-    });
-
-    window.addEventListener('unhandledrejection', (event) => {
-        const msg = event && event.reason ? (event.reason.message || String(event.reason)) : 'Unknown Promise Error';
-        alert('Promise Error: ' + msg);
-    });
-
-    // 🟢 ចាប់ប៊ូតុង "រក្សាទុកវីដេអូ" ក្នុង Modal បន្ថែមវីដេអូមេរៀនថ្មី
-    document.addEventListener('click', async (e) => {
-        const btn = e.target.closest('button');
-        if (!btn) return;
-        const btnText = (btn.textContent || '').trim();
-        if (!btnText.includes('រក្សាទុកវីដេអូ')) return;
-
-        e.preventDefault();
-        e.stopPropagation();
-
-        const modal =
-            btn.closest('.fixed') ||
-            document.getElementById('inline-add-lesson-modal') ||
-            document;
-
-        const visibleInputs = Array.from(modal.querySelectorAll('input')).filter((inp) => {
-            const type = String(inp.type || '').toLowerCase();
-            if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'file') return false;
-            const rect = inp.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-        });
-
-        const titleEl =
-            document.getElementById('inline-lesson-title') ||
-            document.getElementById('lesson-title') ||
-            visibleInputs[0] ||
-            null;
-
-        const urlEl =
-            document.getElementById('inline-lesson-video-url') ||
-            document.getElementById('lesson-video-url') ||
-            document.getElementById('inline-lesson-url') ||
-            document.getElementById('lesson-url') ||
-            visibleInputs.find((inp) => inp !== titleEl) ||
-            null;
-
-        const openAddLessonBtn = document.getElementById('btn-open-add-lesson-modal');
-        const subjectIdEl =
-            document.getElementById('inline-lesson-subject-id') ||
-            document.getElementById('lesson-select-subject');
-
-        const title = titleEl ? String(titleEl.value || '').trim() : '';
-        const videoUrl = urlEl ? String(urlEl.value || '').trim() : '';
-        const subjectId =
-            currentVideoFolderId ||
-            (openAddLessonBtn && openAddLessonBtn.dataset.currentFolderId) ||
-            (subjectIdEl && subjectIdEl.value) ||
-            '';
-
-        if (!title || !videoUrl || !subjectId) {
-            return alert(`ខ្វះទិន្នន័យ: title="${title}", url="${videoUrl}", subjectId="${subjectId}"`);
-        }
-
-        const user = JSON.parse(localStorage.getItem('medi_user') || 'null');
-
-        try {
-            const res = await API.request('/lessons', {
-                method: 'POST',
-                body: JSON.stringify({
-                    title,
-                    subjectId: Number(subjectId),
-                    videoUrl,
-                    videoType: 'embed',
-                    createdBy: user && user.id ? user.id : 1
-                })
-            });
-
-            alert(res.message || 'បន្ថែមវីដេអូមេរៀនជោគជ័យ!');
-            if (titleEl) titleEl.value = '';
-            if (urlEl) urlEl.value = '';
-            if (modal && modal.classList) modal.classList.add('hidden');
-            await loadLessons();
-
-            if (currentVideoFolderId) {
-                const targetCard = document.querySelector(`.folder-card[data-folder-id="${currentVideoFolderId}"] .folder-content-click`);
-                if (targetCard) targetCard.click();
+    const cardTrackResult = document.getElementById('card-track-result');
+    if (cardTrackResult) {
+        cardTrackResult.onclick = () => {
+            const navQcmBtn = document.getElementById('nav-qcm');
+            if (navQcmBtn) {
+                navQcmBtn.click();
+            } else {
+                alert('សូមចូលទៅកាន់ផ្ទាំង ប្រឡង QCM ដើម្បីមើលលទ្ធផលរបស់អ្នក!');
             }
-        } catch (err) {
-            alert('API Error (/lessons): ' + (err && err.message ? err.message : String(err)));
-        }
-    }, true);
+        };
+    }
 }
 
-// 🟢 មុខងារគ្រប់គ្រង Dark Mode
 function setupDarkMode() {
     const themeToggleBtn = document.getElementById('btn-theme-toggle');
     const themeIcon = document.getElementById('theme-icon');
 
-    const currentTheme = localStorage.getItem('theme') || 'light';
-    if (currentTheme === 'dark') {
+    if (localStorage.getItem('theme') === 'dark') {
         document.documentElement.classList.add('dark');
         if (themeIcon) themeIcon.innerText = '☀️';
     }
@@ -1777,13 +1731,9 @@ function setupDarkMode() {
     if (themeToggleBtn) {
         themeToggleBtn.onclick = () => {
             document.documentElement.classList.toggle('dark');
-
             const isDark = document.documentElement.classList.contains('dark');
             localStorage.setItem('theme', isDark ? 'dark' : 'light');
-
-            if (themeIcon) {
-                themeIcon.innerText = isDark ? '☀️' : '🌙';
-            }
+            if (themeIcon) themeIcon.innerText = isDark ? '☀️' : '🌙';
         };
     }
 }

@@ -1,88 +1,89 @@
-import { getClientIp, sendSecurityAlert } from '../utils/telegramAlert.js';
-import { loginLimiter } from '../server.js';
+const express = require('express');
+const router = express.Router();
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const db = require('../config/db');
 
-// រក្សាទុកចំនួនដង login ខុសជាបណ្តោះអាសន្នក្នុង memory (Map)
-const failedLoginTracker = new Map();
-const FAILED_WINDOW_MS = 15 * 60 * 1000; // 15 នាទី
-const ALERT_THRESHOLD = 3; // ផ្ញើ Telegram ពេល login ខុសចាប់ពី 3 ដងឡើងទៅ
-
-function recordFailedLogin(ip, email) {
-    const key = `${ip}:${String(email || '').toLowerCase().trim()}`;
-    const now = Date.now();
-    const current = failedLoginTracker.get(key);
-
-    if (!current || now - current.firstAttempt > FAILED_WINDOW_MS) {
-        const entry = { count: 1, firstAttempt: now };
-        failedLoginTracker.set(key, entry);
-        return entry.count;
-    }
-
-    current.count += 1;
-    failedLoginTracker.set(key, current);
-    return current.count;
-}
-
-function clearFailedLogin(ip, email) {
-    const key = `${ip}:${String(email || '').toLowerCase().trim()}`;
-    failedLoginTracker.delete(key);
-}
-
-// ឧទាហរណ៍ Login Endpoint (កែឱ្យត្រូវនឹង logic ផ្ទៀងផ្ទាត់ user/password របស់អ្នក)
-router.post('/login', loginLimiter, async (req, res) => {
-    const ip = getClientIp(req);
-    const userAgent = req.headers['user-agent'] || 'Unknown';
-    const { email, password } = req.body || {};
-
+router.post('/register', async (req, res) => {
     try {
-        if (!email || !password) {
-            return res.status(400).json({ message: 'សូមបញ្ចូល Email និង Password!' });
+        const { fullName, email, password } = req.body;
+        const [existing] = await db.query('SELECT id FROM users WHERE email = ?', [email]);
+        if (existing.length > 0) {
+            return res.status(400).json({ message: 'អុីមែលនេះមានក្នុងប្រព័ន្ធរួចហើយ!' });
         }
 
-        // --- កន្លែងនេះ ជំនួសដោយ query ស្វែងរក user និងផ្ទៀងផ្ទាត់ password (bcrypt.compare) របស់អ្នក ---
-        const user = await findUserByEmail(email);
-        const isPasswordValid = user ? await verifyPassword(password, user.password_hash) : false;
+        const hashedPassword = await bcrypt.hash(password, 10);
+        const [result] = await db.query(
+            'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+            [fullName, email, hashedPassword, 'student']
+        );
+        const userId = result.insertId;
 
-        if (!user || !isPasswordValid) {
-            const failCount = recordFailedLogin(ip, email);
+        await db.query('INSERT INTO student_profiles (user_id) VALUES (?)', [userId]);
 
-            if (failCount >= ALERT_THRESHOLD) {
-                await sendSecurityAlert('Repeated Failed Login Detected', {
-                    Email: email,
-                    FailedAttempts: `${failCount} times (in 15m)`,
-                    IP: ip,
-                    Path: req.originalUrl,
-                    UserAgent: userAgent
-                });
-            }
-
-            return res.status(401).json({ message: 'Email ឬ Password មិនត្រឹមត្រូវ!' });
-        }
-
-        // Login ជោគជ័យ -> លុប counter ចាស់
-        clearFailedLogin(ip, email);
-
-        // (ស្រេចចិត្ត) ប្រសិនបើជាគណនី ADMIN / SUPERADMIN អ្នកអាចផ្ញើ notification ប្រាប់ខ្លួនឯងពេលមានការ login
-        if (['ADMIN', 'SUPERADMIN'].includes(String(user.role || '').toUpperCase())) {
-            await sendSecurityAlert('Admin Login Success', {
-                AdminEmail: user.email,
-                Role: user.role,
-                IP: ip,
-                UserAgent: userAgent
-            });
-        }
-
-        // បន្តបង្កើត JWT token និងផ្ញើ response ដូចធម្មតា
-        return res.json({
-            token: 'YOUR_JWT_TOKEN',
-            user: {
-                id: user.id,
-                name: user.name,
-                email: user.email,
-                role: user.role
-            }
-        });
+        res.status(201).json({ message: 'ចុះឈ្មោះជាសិស្សជោគជ័យ!' });
     } catch (err) {
-        console.error('Login error:', err);
-        return res.status(500).json({ message: 'មានបញ្ហាផ្ទៃក្នុងម៉ាស៊ីនមេ!' });
+        res.status(500).json({ message: err.message });
     }
 });
+
+router.post('/reset-password', async (req, res) => {
+    try {
+        const { email, newPassword } = req.body;
+        const [users] = await db.query('SELECT id FROM users WHERE email = ?', [email]);
+        if (users.length === 0) {
+            return res.status(404).json({ message: 'រកមិនឃើញអុីមែលនេះនៅក្នុងប្រព័ន្ធទេ!' });
+        }
+
+        const hashedPassword = await bcrypt.hash(newPassword, 10);
+        await db.query('UPDATE users SET password_hash = ? WHERE email = ?', [hashedPassword, email]);
+
+        res.json({ message: 'កំណត់ពាក្យសម្ងាត់ថ្មីជោគជ័យ! សូមចូលប្រព័ន្ធជាថ្មី។' });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+router.post('/login', async (req, res) => {
+    try {
+        const { email, password } = req.body;
+        const [users] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
+
+        if (users.length === 0) {
+            return res.status(400).json({ message: 'រកមិនឃើញអុីមែលនេះទេ!' });
+        }
+
+        const user = users[0];
+        const userRole = user.role || 'student';
+
+        if (userRole.toLowerCase() === 'student' && user.expire_date) {
+            const today = new Date();
+            const expireDate = new Date(user.expire_date);
+            if (today > expireDate) {
+                return res.status(403).json({ 
+                    message: `គណនីរបស់អ្នកបានផុតកំណត់ចាប់តាំងពីថ្ងៃទី ${user.expire_date}! សូមទាក់ទង Admin ដើម្បីពន្យារពេល។` 
+                });
+            }
+        }
+
+        const isMatch = await bcrypt.compare(password, user.password_hash);
+        if (!isMatch) {
+            return res.status(400).json({ message: 'ពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ!' });
+        }
+
+        const token = jwt.sign(
+            { id: user.id, name: user.full_name, role: userRole },
+            process.env.JWT_SECRET || 'secret',
+            { expiresIn: '1d' }
+        );
+
+        res.json({
+            token,
+            user: { id: user.id, name: user.full_name, email: user.email, role: userRole, expire_date: user.expire_date }
+        });
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+module.exports = router;

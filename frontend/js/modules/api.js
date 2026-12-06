@@ -1,4 +1,4 @@
-const API_BASE = "https://medi-lms-1.onrender.com/api";
+const API_BASE = "http://localhost:5000/api";
 
 export const API = {
     async request(endpoint, options = {}) {
@@ -16,7 +16,7 @@ export const API = {
     },
 
     login(email, password) {
-        return this.request('/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+        return this.request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
     },
 
     registerStudent(fullName, email, password) {
@@ -55,13 +55,6 @@ export const API = {
         return this.request('/auth/reset-password', {
             method: 'POST',
             body: JSON.stringify({ email, newPassword })
-        });
-    },
-
-    addSubject(data) {
-        return this.request('/subjects', {
-            method: 'POST',
-            body: JSON.stringify(data)
         });
     },
 

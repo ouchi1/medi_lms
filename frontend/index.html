@@ -5,16 +5,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Medi-LMS | សាលារៀនវេជ្ជសាស្ត្រឌីជីថល</title>
-    <script type="application/ld+json">
-        {
-        "@context": "https://schema.org",
-        "@type": "WebSite",
-        "name": "Medi-LMS",
-        "alternateName": ["Medi-LMS Cambodia"],
-        "url": "https://medilms-qcm.vercel.app/"
-        }
-    </script>
-    <!-- Tailwind CSS -->
+    
+    <!-- Tailwind CSS v3 (single consistent build) -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest"></script>
@@ -24,7 +16,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script>
         tailwind.config = {
-            darkMode: 'class', // 🟢 គាំទ្រ Dark Mode
+            darkMode: 'class',
             theme: {
                 extend: {
                     fontFamily: { sans: ['"Kantumruy Pro"', '"Inter"', 'sans-serif'] },
@@ -33,13 +25,42 @@
             }
         }
     </script>
+    <style>
+        .protected-media-wrap {
+            position: relative;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+        .medi-watermark-layer {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            z-index: 25;
+            overflow: hidden;
+        }
+        .medi-watermark-tag {
+            position: absolute;
+            top: 16%;
+            left: 14%;
+            padding: 4px 10px;
+            border-radius: 8px;
+            background: rgba(15, 23, 42, 0.35);
+            color: rgba(255, 255, 255, 0.55);
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            white-space: nowrap;
+            transition: top 4s ease-in-out, left 4s ease-in-out;
+        }
+    </style>
 </head>
 <body class="bg-slate-50 text-slate-800 dark:bg-slate-900 dark:text-slate-100 antialiased flex flex-col min-h-screen transition-colors duration-300">
 
     <!-- HEADER NAVIGATION -->
     <header class="sticky top-0 z-40 w-full bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 shadow-sm">
         <div class="max-w-7xl mx-auto px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-            <!-- Logo (កែសម្រួលទំហំពី w-10 h-10 មកជា w-12 h-12 ឬ w-14 h-14) -->
+            <!-- Logo -->
             <div class="flex items-center gap-2 cursor-pointer shrink-0" id="btn-logo">
                 <img src="images/logo.jpg" alt="Medi-LMS Logo" class="w-12 h-12 object-contain rounded-xl">
                 <span class="font-bold text-base text-slate-900 dark:text-white">Medi-LMS</span>
@@ -64,7 +85,7 @@
                     <button id="btn-logout" class="p-1 text-slate-500 hover:text-red-600 dark:text-slate-400"><i data-lucide="log-out" class="w-4 h-4"></i></button>
                 </div>
 
-                <!-- 🟢 ប៊ូតុង Dark Mode Toggle -->
+                <!-- Dark Mode Toggle -->
                 <button id="btn-theme-toggle" class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition flex items-center justify-center" title="ប្តូរ Dark/Light Mode">
                     <span id="theme-icon" class="text-base">🌙</span>
                 </button>
@@ -93,7 +114,6 @@
                         <h3 class="text-lg font-bold mb-2">ប្រឡង QCM</h3>
                         <p class="text-sm text-slate-300">សាកល្បងសមត្ថភាពខ្លួនឯងជាមួយសំណួរ QCM ពីគ្រប់មុខវិជ្ជា។</p>
                     </div>
-                    <!-- កាតតាមដានលទ្ធផលនៅលើទំព័រដើម -->
                     <div id="card-track-result" class="bg-white/10 backdrop-blur border border-white/20 p-6 rounded-2xl hover:bg-white/15 transition cursor-pointer">
                         <div class="w-12 h-12 bg-amber-500/30 rounded-xl flex items-center justify-center mb-4 text-2xl">🎯</div>
                         <h3 class="text-lg font-bold mb-2">តាមដានលទ្ធផល</h3>
@@ -107,11 +127,9 @@
         <section id="tab-lessons" class="tab-content hidden flex-grow max-w-7xl mx-auto w-full px-4 py-6 sm:py-8">
             <h2 class="text-xl sm:text-2xl font-bold mb-4 sm:mb-6 text-slate-900 dark:text-white">📚 បញ្ជីមេរៀនវីដេអូ</h2>
             
-            <!-- ប្រអប់សម្រាប់ដាក់ Folder មេ -->
             <div id="lesson-folders-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 sm:gap-6">
             </div>
 
-            <!-- ប្រអប់សម្រាប់ដាក់វីដេអូ -->
             <div id="lesson-videos-view" class="hidden">
                 <div class="flex items-center justify-between mb-6">
                     <div class="flex items-center gap-3">
@@ -124,7 +142,10 @@
                     </button>
                 </div>
                 
-                <div id="lessons-grid" class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div id="lessons-grid" class="protected-media-wrap grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div id="medi-video-watermark" class="medi-watermark-layer">
+                        <span id="medi-watermark-label" class="medi-watermark-tag">Medi-LMS Protected</span>
+                    </div>
                 </div>
             </div>
         </section>
@@ -133,7 +154,6 @@
         <section id="tab-qcm" class="tab-content hidden flex-grow max-w-7xl mx-auto w-full px-4 py-6 sm:py-8">
             <div id="qcm-subject-view">
                 
-                <!-- កាតសាលារៀន -->
                 <div id="school-card-view" class="max-w-5xl mx-auto mt-10">
                     <h2 class="text-2xl font-bold text-slate-900 dark:text-white mb-6 text-center">🏫 សូមជ្រើសរើសសាលារៀនរបស់អ្នក</h2>
                     
@@ -141,7 +161,6 @@
                     </div>
                 </div>
 
-                <!-- បញ្ជីមុខវិជ្ជា -->
                 <div id="school-details-view" class="hidden">
                     <div class="bg-white dark:bg-slate-800 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-700 shadow-sm mb-6 flex flex-col md:flex-row items-center justify-between gap-4">
                         <div class="flex items-center gap-3">
@@ -159,7 +178,6 @@
                         </div>
                     </div>
 
-                    <!-- Form បង្កើត Folder ថ្មី -->
                     <div class="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 rounded-2xl p-4 mb-6 admin-only hidden">
                         <h4 class="font-bold text-indigo-900 dark:text-indigo-300 text-sm mb-2 flex items-center gap-2">📁 បង្កើត Folder ថ្មីសម្រាប់សាលានេះ</h4>
                         <form id="form-add-folder-school" class="flex flex-col gap-2">
@@ -316,26 +334,26 @@
                     <label class="block text-xs sm:text-sm font-bold mb-2 text-slate-700 dark:text-slate-300">រូបតំណាងសាលា (Logo)</label>
                     <div class="flex flex-wrap gap-4 mb-3">
                         <label class="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                            <input type="radio" name="logo_type" value="emoji" checked class="text-brand-600">
+                            <input type="radio" name="logo_type" value="emoji" checked class="text-brand-600 logo-type-radio">
                             <span class="text-sm">ប្រើ Emoji</span>
                         </label>
                         <label class="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                            <input type="radio" name="logo_type" value="upload" class="text-brand-600">
+                            <input type="radio" name="logo_type" value="upload" class="text-brand-600 logo-type-radio">
                             <span class="text-sm">Upload រូបភាពពី Device</span>
                         </label>
                         <label class="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                            <input type="radio" name="logo_type" value="url" class="text-brand-600">
+                            <input type="radio" name="logo_type" value="url" class="text-brand-600 logo-type-radio">
                             <span class="text-sm">បញ្ចូលតាម URL</span>
                         </label>
                     </div>
 
-                    <div id="logo-input-emoji">
+                    <div id="logo-input-emoji" class="logo-input-section">
                         <input type="text" id="school-icon-emoji" placeholder="ឧទាហរណ៍៖ 💊" class="w-full p-2.5 sm:p-3 border dark:border-slate-700 dark:bg-slate-900 dark:text-white rounded-xl text-xs sm:text-sm">
                     </div>
-                    <div id="logo-input-upload" class="hidden">
-                        <input type="file" id="school-icon-file" accept="image/*" class="block w-full text-xs sm:text-sm text-slate-500 border dark:border-slate-700 dark:bg-slate-900 rounded-xl p-1">
+                    <div id="logo-input-upload" class="logo-input-section hidden">
+                        <input type="file" id="school-icon-file" accept="image/*" class="block w-full text-xs sm:text-sm text-slate-500 border dark:border-slate-700 dark:bg-slate-900 rounded-xl p-2">
                     </div>
-                    <div id="logo-input-url" class="hidden">
+                    <div id="logo-input-url" class="logo-input-section hidden">
                         <input type="url" id="school-icon-url" placeholder="https://example.com/logo.png" class="w-full p-2.5 sm:p-3 border dark:border-slate-700 dark:bg-slate-900 dark:text-white rounded-xl text-xs sm:text-sm">
                     </div>
                 </div>
@@ -469,10 +487,9 @@
             <div class="flex items-center gap-2">
                 <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-brand-600 to-indigo-500 flex items-center justify-center text-white font-bold text-sm">M</div>
                 <p class="text-sm text-slate-500 dark:text-slate-400 font-medium">
-                    &copy; <span id="year"></span> Medi-LMS. All rights reserved.
+                    © <span id="year"></span> Medi-LMS. All rights reserved.
                 </p>
             </div>
-            <!-- 🟢 បន្ថែម Links សម្រាប់ អំពីយើង, ជំនួយ, គោលការណ៍ភាពឯកជន, ទំនាក់ទំនង, Telegram និង Facebook -->
             <div class="flex flex-wrap items-center gap-4 text-sm font-medium text-slate-500 dark:text-slate-400">
                 <button type="button" id="footer-about" class="hover:text-brand-600 transition">អំពីយើង</button>
                 <button type="button" id="footer-help" class="hover:text-brand-600 transition">ជំនួយ</button>
@@ -594,26 +611,26 @@
                     <label class="block text-xs sm:text-sm font-bold mb-2 text-slate-700 dark:text-slate-300">រូបតំណាងសាលា (Logo)</label>
                     <div class="flex flex-wrap gap-4 mb-3">
                         <label class="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                            <input type="radio" name="edit_logo_type" value="emoji" checked class="text-brand-600">
+                            <input type="radio" name="edit_logo_type" value="emoji" checked class="text-brand-600 edit-logo-type-radio">
                             <span class="text-sm">ប្រើ Emoji</span>
                         </label>
                         <label class="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                            <input type="radio" name="edit_logo_type" value="upload" class="text-brand-600">
+                            <input type="radio" name="edit_logo_type" value="upload" class="text-brand-600 edit-logo-type-radio">
                             <span class="text-sm">Upload រូបភាពពី Device</span>
                         </label>
                         <label class="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                            <input type="radio" name="edit_logo_type" value="url" class="text-brand-600">
+                            <input type="radio" name="edit_logo_type" value="url" class="text-brand-600 edit-logo-type-radio">
                             <span class="text-sm">បញ្ចូលតាម URL</span>
                         </label>
                     </div>
 
-                    <div id="edit-logo-input-emoji">
+                    <div id="edit-logo-input-emoji" class="edit-logo-input-section">
                         <input type="text" id="edit-school-icon-emoji" placeholder="ឧទាហរណ៍៖ 💊" class="w-full p-2.5 border dark:border-slate-700 dark:bg-slate-900 dark:text-white rounded-xl text-sm">
                     </div>
-                    <div id="edit-logo-input-upload" class="hidden">
+                    <div id="edit-logo-input-upload" class="edit-logo-input-section hidden">
                         <input type="file" id="edit-school-icon-file" accept="image/*" class="block w-full text-xs sm:text-sm text-slate-500 border dark:border-slate-700 dark:bg-slate-900 rounded-xl p-1">
                     </div>
-                    <div id="edit-logo-input-url" class="hidden">
+                    <div id="edit-logo-input-url" class="edit-logo-input-section hidden">
                         <input type="url" id="edit-school-icon-url" placeholder="https://example.com/logo.png" class="w-full p-2.5 border dark:border-slate-700 dark:bg-slate-900 dark:text-white rounded-xl text-sm">
                     </div>
                 </div>
@@ -631,9 +648,40 @@
         </div>
     </div>
 
-    <script type="module" src="./js/app.js"></script>
     <script>
-        document.getElementById('year').textContent = new Date().getFullYear();
+        (function () {
+            const yearEl = document.getElementById('year');
+            if (yearEl) yearEl.textContent = new Date().getFullYear();
+
+            const mediaWrap = document.getElementById('lessons-grid');
+            if (mediaWrap) {
+                mediaWrap.addEventListener('contextmenu', (e) => e.preventDefault());
+                mediaWrap.addEventListener('dragstart', (e) => e.preventDefault());
+            }
+
+            window.updateMediWatermark = function (studentLabel) {
+                const labelEl = document.getElementById('medi-watermark-label');
+                const wrapEl = document.getElementById('lessons-grid');
+                if (!labelEl || !wrapEl) return;
+
+                const safeUser = (studentLabel || 'Medi-LMS Student').trim();
+                const tick = () => {
+                    const now = new Date().toLocaleTimeString();
+                    labelEl.textContent = `${safeUser} • ${now}`;
+                    const maxX = Math.max(10, wrapEl.clientWidth - 220);
+                    const maxY = Math.max(12, wrapEl.clientHeight - 40);
+                    labelEl.style.left = `${Math.floor(Math.random() * maxX)}px`;
+                    labelEl.style.top = `${Math.floor(Math.random() * maxY)}px`;
+                };
+
+                tick();
+                if (window.__mediWatermarkTimer) clearInterval(window.__mediWatermarkTimer);
+                window.__mediWatermarkTimer = setInterval(tick, 4500);
+            };
+
+            window.updateMediWatermark();
+        })();
     </script>
+    <script type="module" src="./js/app.js"></script>
 </body>
 </html>
