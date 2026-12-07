@@ -150,6 +150,12 @@ function setupNavigation() {
                 document.querySelectorAll('.tab-content').forEach(sec => sec.classList.add('hidden'));
                 document.getElementById(tabs[btnId])?.classList.remove('hidden');
 
+                const mainNav = document.getElementById('main-nav');
+                if (mainNav && window.innerWidth < 768) {
+                    mainNav.classList.add('hidden');
+                    mainNav.classList.remove('flex');
+                }
+
                 localStorage.setItem('active_tab', btnId);
 
                 if (btnId === 'nav-qcm' || btnId === 'nav-admin') {
@@ -268,8 +274,17 @@ async function loadLessons() {
             }).join('');
         }
 
-        const videoFolders = subjects.filter(s => s.parent_id === null && s.type === 'video');
-        const videoChildSubjects = subjects.filter(s => s.parent_id !== null && s.type === 'video');
+        // --- FIXED FILTERING LOGIC HERE ---
+        const videoFolders = subjects.filter(s => {
+            const isRoot = s.parent_id === null || String(s.parent_id) === 'null' || String(s.parent_id) === '0' || s.parent_id === '';
+            return isRoot && s.type === 'video';
+        });
+
+        const videoChildSubjects = subjects.filter(s => {
+            const isChild = s.parent_id !== null && String(s.parent_id) !== 'null' && String(s.parent_id) !== '0' && s.parent_id !== '';
+            return isChild && s.type === 'video';
+        });
+        // ----------------------------------
 
         if (!videoFolders.length) {
             foldersGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនទាន់មាន Folder មេសម្រាប់វីដេអូនៅឡើយទេ</div>`;
