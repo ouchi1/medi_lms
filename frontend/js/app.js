@@ -276,12 +276,12 @@ async function loadLessons() {
 
         // --- FIXED FILTERING LOGIC HERE ---
         const videoFolders = subjects.filter(s => {
-            const isRoot = s.parent_id === null || String(s.parent_id) === 'null' || String(s.parent_id) === '0' || s.parent_id === '';
+            const isRoot = s.parent_id === null || String(s.parent_id).toUpperCase() === 'NULL' || String(s.parent_id) === '0' || s.parent_id === '';
             return isRoot && s.type === 'video';
         });
 
         const videoChildSubjects = subjects.filter(s => {
-            const isChild = s.parent_id !== null && String(s.parent_id) !== 'null' && String(s.parent_id) !== '0' && s.parent_id !== '';
+            const isChild = s.parent_id !== null && String(s.parent_id).toUpperCase() !== 'NULL' && String(s.parent_id) !== '0' && s.parent_id !== '';
             return isChild && s.type === 'video';
         });
         // ----------------------------------
