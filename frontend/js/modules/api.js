@@ -1,4 +1,11 @@
-const API_BASE = "http://localhost:5000/api";
+// ពិនិត្យមើលថាតើកំពុងដំណើរការនៅលើ Local ឬ Production (Vercel)
+const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+// បើនៅ Local ប្រើ localhost, បើនៅ Vercel ប្រើ URL របស់ Render
+// ⚠️ ចំណាំ៖ សូមប្តូរ 'https://medi-lms-1.onrender.com' ទៅជា URL ពិតប្រាកដរបស់ Backend អ្នកនៅលើ Render
+const API_BASE = isLocalhost 
+    ? "http://localhost:5000/api" 
+    : "https://medi-lms-1.onrender.com/api";
 
 export const API = {
     async request(endpoint, options = {}) {
