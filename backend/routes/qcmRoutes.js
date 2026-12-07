@@ -6,16 +6,25 @@ const { verifyToken, isAdmin } = require('../middleware/authMiddleware');
 // ទាញយកបញ្ជីមុខវិជ្ជា និងចំនួនសំណួរ QCM
 router.get('/subjects', async (req, res) => {
     try {
+        // ប្រើ CAST ដើម្បីធានាថា PostgreSQL មិនចេញ Error text = integer
         const [subjects] = await db.query(`
-            SELECT s.id, s.name, s.parent_id, s.school_id, s.type, p.name as parent_name, COUNT(q.id) as question_count 
-            FROM subjects s 
-            LEFT JOIN subjects p ON s.parent_id = p.id
-            LEFT JOIN quizzes q ON s.id = q.subject_id 
+            SELECT 
+                s.id, 
+                s.name, 
+                s.parent_id, 
+                s.school_id, 
+                s.type, 
+                p.name as parent_name, 
+                COUNT(q.id) as question_count
+            FROM subjects s
+            LEFT JOIN subjects p ON CAST(s.parent_id AS TEXT) = CAST(p.id AS TEXT)
+            LEFT JOIN quizzes q ON CAST(s.id AS TEXT) = CAST(q.subject_id AS TEXT)
             GROUP BY s.id, s.name, s.parent_id, s.school_id, s.type, p.name
-            ORDER BY s.parent_id ASC, s.id ASC
+            ORDER BY CAST(s.parent_id AS TEXT) ASC, CAST(s.id AS TEXT) ASC
         `);
         res.json(subjects);
     } catch (err) {
+        console.error("Error fetching QCM subjects:", err);
         res.status(500).json({ message: err.message });
     }
 });
@@ -24,14 +33,21 @@ router.get('/subjects', async (req, res) => {
 router.get('/questions/:subjectId', async (req, res) => {
     try {
         const subjectId = req.params.subjectId;
-        const [questions] = await db.query('SELECT * FROM quizzes WHERE subject_id = ?', [subjectId]);
-        
+        const [questions] = await db.query(
+            'SELECT * FROM quizzes WHERE CAST(subject_id AS TEXT) = ?',
+            [String(subjectId)]
+        );
+
         for (let q of questions) {
-            const [options] = await db.query('SELECT * FROM quiz_options WHERE quiz_id = ?', [q.id]);
+            const [options] = await db.query(
+                'SELECT * FROM quiz_options WHERE CAST(quiz_id AS TEXT) = ?',
+                [String(q.id)]
+            );
             q.options = options;
         }
         res.json(questions);
     } catch (err) {
+        console.error("Error fetching questions:", err);
         res.status(500).json({ message: err.message });
     }
 });
@@ -40,12 +56,15 @@ router.get('/questions/:subjectId', async (req, res) => {
 router.post('/questions', verifyToken, isAdmin, async (req, res) => {
     try {
         const { subjectId, questionText, explanation, options } = req.body;
-        
+
+        // យើងប្រើ ? ធម្មតា ព្រោះ db.js របស់អ្នកបំប្លែងវាទៅ $1 ដោយស្វ័យប្រវត្តិ
         const [qResult] = await db.query(
             'INSERT INTO quizzes (subject_id, question_text, explanation, created_by) VALUES (?, ?, ?, ?)',
             [subjectId, questionText, explanation || '', req.user.id]
         );
-        const quizId = qResult.insertId;
+        
+        // db.js របស់អ្នកបង្កើត meta ដែលមាន insertId
+        const quizId = qResult.insertId; 
 
         for (let opt of options) {
             await db.query(
@@ -56,6 +75,7 @@ router.post('/questions', verifyToken, isAdmin, async (req, res) => {
 
         res.status(201).json({ message: 'បន្ថែមសំណួរ QCM ជោគជ័យ!' });
     } catch (err) {
+        console.error("Error adding question:", err);
         res.status(500).json({ message: err.message });
     }
 });
@@ -85,11 +105,12 @@ router.post('/questions/bulk', verifyToken, isAdmin, async (req, res) => {
 
         res.status(201).json({ message: `បញ្ចូលសំណួរ QCM ចំនួន ${questions.length} ជោគជ័យ!` });
     } catch (err) {
+        console.error("Error bulk importing questions:", err);
         res.status(500).json({ message: err.message });
     }
 });
 
-// 🟢 លុបសំណួរ QCM ម្តងបានច្រើន (Bulk Delete) - ត្រូវដាក់មុន /questions/:id ដើម្បីការពារការច្រឡំ Path
+// លុបសំណួរ QCM ម្តងបានច្រើន (Bulk Delete)
 router.post('/questions/bulk-delete', verifyToken, isAdmin, async (req, res) => {
     try {
         const { ids } = req.body;
@@ -98,24 +119,26 @@ router.post('/questions/bulk-delete', verifyToken, isAdmin, async (req, res) => 
         }
 
         for (let id of ids) {
-            await db.query('DELETE FROM quiz_options WHERE quiz_id = ?', [id]);
-            await db.query('DELETE FROM quizzes WHERE id = ?', [id]);
+            await db.query('DELETE FROM quiz_options WHERE CAST(quiz_id AS TEXT) = ?', [String(id)]);
+            await db.query('DELETE FROM quizzes WHERE CAST(id AS TEXT) = ?', [String(id)]);
         }
 
         res.json({ message: `លុបសំណួរ QCM ចំនួន ${ids.length} បានជោគជ័យ!` });
     } catch (err) {
+        console.error("Error bulk deleting questions:", err);
         res.status(500).json({ message: err.message });
     }
 });
 
-// 🟢 លុបសំណួរ QCM ម្តងមួយ (Single Delete)
+// លុបសំណួរ QCM ម្តងមួយ (Single Delete)
 router.delete('/questions/:id', verifyToken, isAdmin, async (req, res) => {
     try {
         const questionId = req.params.id;
-        await db.query('DELETE FROM quiz_options WHERE quiz_id = ?', [questionId]);
-        await db.query('DELETE FROM quizzes WHERE id = ?', [questionId]);
+        await db.query('DELETE FROM quiz_options WHERE CAST(quiz_id AS TEXT) = ?', [String(questionId)]);
+        await db.query('DELETE FROM quizzes WHERE CAST(id AS TEXT) = ?', [String(questionId)]);
         res.json({ message: 'លុបសំណួរ QCM ជោគជ័យ!' });
     } catch (err) {
+        console.error("Error deleting question:", err);
         res.status(500).json({ message: err.message });
     }
 });
