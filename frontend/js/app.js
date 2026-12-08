@@ -30,7 +30,10 @@ function getFolderPathName(subject, allList) {
     let safetyCounter = 0;
 
     while (current && current.parent_id !== null && current.parent_id !== undefined && safetyCounter < 10) {
-        const parent = allList.find(s => s.id === current.parent_id);
+        const parentIdNum = Number(current.parent_id);
+        const parent = !Number.isNaN(parentIdNum)
+            ? allList.find(s => Number(s.id) === parentIdNum)
+            : null;
         if (parent && parent.name) {
             path.unshift(parent.name);
             current = parent;
@@ -488,6 +491,11 @@ async function loadLessons() {
         }
     } catch (e) {
         console.error('Error loading lessons:', e.message);
+        foldersGrid.innerHTML = `
+            <div class="col-span-3 text-center py-10 text-red-500 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6">
+                មិនអាចទាញយក Folder មេរៀនវីដេអូបានទេ៖ ${e.message}
+            </div>
+        `;
     }
 }
 
@@ -948,6 +956,19 @@ function renderAdminSchoolsList(schools) {
             document.getElementById('edit-school-modal')?.classList.remove('hidden');
         };
     });
+
+    document.querySelectorAll('.btn-delete-school').forEach(btn => {
+        btn.onclick = async () => {
+            if (!confirm('តើអ្នកពិតជាចង់លុបសាលារៀននេះចេញមែនទេ?')) return;
+            try {
+                const res = await API.deleteSchool(btn.dataset.id);
+                alert(res.message || 'លុបសាលារៀនជោគជ័យ!');
+                loadQCMSubjects();
+            } catch (err) {
+                alert('មានបញ្ហា: ' + err.message);
+            }
+        };
+    });
 }
 
 function renderAdminSubjectsList(subjects, getParentId) {
@@ -1034,6 +1055,24 @@ function renderAdminSubjectsList(subjects, getParentId) {
                 arrow.classList.toggle('rotate-180');
             };
         }
+    });
+
+    document.querySelectorAll('.btn-edit-subject').forEach(btn => {
+        btn.onclick = async (e) => {
+            e.stopPropagation();
+            const id = btn.dataset.id;
+            const oldName = btn.dataset.name;
+            const parentId = btn.dataset.parent ? parseInt(btn.dataset.parent, 10) : null;
+            const newName = prompt('សូមបញ្ចូលឈ្មោះថ្មី:', oldName);
+            if (newName && newName.trim() !== '' && newName.trim() !== oldName) {
+                try {
+                    const res = await API.updateSubject(id, newName.trim(), parentId);
+                    alert(res.message || 'កែប្រែបានជោគជ័យ!');
+                    loadQCMSubjects();
+                    loadLessons();
+                } catch (err) { alert(err.message); }
+            }
+        };
     });
 
     document.querySelectorAll('.btn-delete-subject').forEach(btn => {
