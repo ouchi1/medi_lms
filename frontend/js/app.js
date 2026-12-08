@@ -9,29 +9,17 @@ let allLessonsCache = [];
 function getYouTubeEmbedUrl(url) {
     if (!url) return '';
 
-    let videoId = '';
-    try {
-        const urlObj = new URL(url);
-        if (urlObj.hostname === 'youtu.be') {
-            videoId = urlObj.pathname.slice(1);
-        } else if (urlObj.hostname.includes('youtube.com') || urlObj.hostname.includes('youtube-nocookie.com')) {
-            if (urlObj.pathname.includes('/embed/')) {
-                videoId = urlObj.pathname.split('/embed/')[1]?.split('/')[0] || '';
-            } else {
-                videoId = urlObj.searchParams.get('v') || '';
-            }
-        }
-    } catch (e) {
-        const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-        const match = url.match(regExp);
-        if (match && match[2].length === 11) {
-            videoId = match[2];
-        }
+    if (url.includes('youtu.be/')) {
+        const videoId = url.split('youtu.be/')[1].split('?')[0];
+        return `https://www.youtube.com/embed/${videoId}`;
+    } else if (url.includes('youtube.com/watch')) {
+        const urlParams = new URLSearchParams(new URL(url).search);
+        const videoId = urlParams.get('v');
+        return `https://www.youtube.com/embed/${videoId}`;
+    } else if (url.includes('youtube.com/embed/')) {
+        return url;
     }
 
-    if (videoId) {
-        return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`;
-    }
     return url;
 }
 
@@ -81,8 +69,9 @@ function openEditLessonModal(lessonData, videoSubjects = []) {
     if (idInput) idInput.value = lessonData.id ?? '';
     if (titleInput) titleInput.value = lessonData.title ?? '';
     if (urlInput) urlInput.value = lessonData.video_url ?? lessonData.url ?? '';
-    if (subjectSelect && (lessonData.subject_id || lessonData.subjectId)) {
-        subjectSelect.value = String(lessonData.subject_id || lessonData.subjectId);
+    const resolvedSubject = lessonData.subject_id || lessonData.subjectId || lessonData.folder_id || lessonData.folderId;
+    if (subjectSelect && resolvedSubject) {
+        subjectSelect.value = String(resolvedSubject);
     }
 
     modal.classList.remove('hidden');
@@ -224,11 +213,110 @@ function resetGuestUI(guestView, userView, adminBtn) {
     document.querySelectorAll('.admin-only').forEach(el => el.classList.add('hidden'));
 }
 
+function lessonMatchesFolderIds(lesson, folderIds) {
+    const numericIds = folderIds.map(id => Number(id)).filter(id => !Number.isNaN(id));
+    const lessonFolderId = lesson.folder_id !== undefined && lesson.folder_id !== null ? Number(lesson.folder_id) : null;
+    const lessonSubjectId = lesson.subject_id !== undefined && lesson.subject_id !== null ? Number(lesson.subject_id) : null;
+
+    return (lessonFolderId !== null && numericIds.includes(lessonFolderId)) ||
+           (lessonSubjectId !== null && numericIds.includes(lessonSubjectId));
+}
+
+function renderFolderLessonsList(folderId, folderName, videoChildSubjects, user) {
+    const videosGrid = document.getElementById('lessons-grid');
+    const currentFolderTitle = document.getElementById('current-folder-title');
+    if (!videosGrid) return;
+
+    if (currentFolderTitle && folderName) currentFolderTitle.innerText = folderName;
+
+    const numericFolderId = parseInt(folderId, 10);
+    const childrenIds = videoChildSubjects
+        .filter(s => Number(s.parent_id) === numericFolderId)
+        .map(s => Number(s.id));
+    const allIds = [numericFolderId, ...childrenIds];
+
+    const folderLessons = allLessonsCache.filter(l => lessonMatchesFolderIds(l, allIds));
+
+    if (!folderLessons.length) {
+        videosGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនទាន់មានវីដេអូនៅក្នុង Folder នេះទេ</div>`;
+        return;
+    }
+
+    const isAdmin = user && (String(user.role).toUpperCase() === 'ADMIN' || String(user.role).toUpperCase() === 'TEACHER');
+    const studentWatermarkLabel = user.email || user.name || 'Medi-LMS Student';
+
+    videosGrid.innerHTML = folderLessons.map(les => {
+        const safeTitle = String(les.title || '').replace(/"/g, '&quot;');
+        const safeUrl = String(les.video_url || '').replace(/"/g, '&quot;');
+        const targetSubject = les.subject_id || les.folder_id || numericFolderId;
+
+        return `
+            <div class="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-sm flex flex-col">
+                <div class="protected-video-box aspect-video bg-slate-900 rounded-xl mb-3 overflow-hidden" oncontextmenu="return false;">
+                    <iframe
+                        src="${getYouTubeEmbedUrl(les.video_url)}"
+                        title="${safeTitle}"
+                        class="w-full h-full"
+                        frameborder="0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        allowfullscreen
+                        referrerpolicy="strict-origin-when-cross-origin">
+                    </iframe>
+                    <div class="yt-top-blocker" oncontextmenu="return false;"></div>
+                    <div class="yt-bottom-right-blocker" oncontextmenu="return false;"></div>
+                    <span class="video-card-watermark">${studentWatermarkLabel}</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                    <h4 class="font-bold text-sm text-slate-900 dark:text-white truncate">${les.title || ''}</h4>
+                    ${isAdmin ? `
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" data-id="${les.id}" data-title="${safeTitle}" data-url="${safeUrl}" data-subject="${targetSubject}" class="btn-edit-lesson px-2.5 py-1 bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-bold transition">✏️</button>
+                            <button type="button" data-id="${les.id}" class="btn-delete-lesson px-2.5 py-1 bg-red-50 text-red-600 hover:bg-red-600 hover:text-white rounded-lg text-xs font-bold transition">🗑️</button>
+                        </div>
+                    ` : ''}
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    if (typeof window.startCardWatermarks === 'function') {
+        window.startCardWatermarks(studentWatermarkLabel);
+    }
+
+    document.querySelectorAll('.btn-edit-lesson').forEach(btn => {
+        btn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const lessonId = parseInt(btn.dataset.id, 10);
+            const found = allLessonsCache.find(item => Number(item.id) === lessonId) || {
+                id: btn.dataset.id,
+                title: btn.dataset.title,
+                video_url: btn.dataset.url,
+                subject_id: btn.dataset.subject
+            };
+            openEditLessonModal(found);
+        };
+    });
+
+    document.querySelectorAll('.btn-delete-lesson').forEach(btn => {
+        btn.onclick = async (e) => {
+            e.stopPropagation();
+            if (confirm('តើអ្នកពិតជាចង់លុបមេរៀនវីដេអូនេះចេញមែនទេ?')) {
+                try {
+                    const res = await API.deleteLesson(btn.dataset.id);
+                    alert(res.message || 'លុបមេរៀនវីដេអូជោគជ័យ!');
+                    loadLessons();
+                } catch (err) {
+                    alert(err.message);
+                }
+            }
+        };
+    });
+}
+
 async function loadLessons() {
     const foldersGrid = document.getElementById('lesson-folders-grid');
     const videosView = document.getElementById('lesson-videos-view');
-    const videosGrid = document.getElementById('lessons-grid');
-    const currentFolderTitle = document.getElementById('current-folder-title');
     const btnBackToFolders = document.getElementById('btn-back-to-folders');
     const lessonSelectSubject = document.getElementById('lesson-select-subject');
 
@@ -274,7 +362,6 @@ async function loadLessons() {
             }).join('');
         }
 
-        // --- FIXED FILTERING LOGIC HERE ---
         const videoFolders = subjects.filter(s => {
             const isRoot = s.parent_id === null || String(s.parent_id).toUpperCase() === 'NULL' || String(s.parent_id) === '0' || s.parent_id === '';
             return isRoot && s.type === 'video';
@@ -284,7 +371,6 @@ async function loadLessons() {
             const isChild = s.parent_id !== null && String(s.parent_id).toUpperCase() !== 'NULL' && String(s.parent_id) !== '0' && s.parent_id !== '';
             return isChild && s.type === 'video';
         });
-        // ----------------------------------
 
         if (!videoFolders.length) {
             foldersGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនទាន់មាន Folder មេសម្រាប់វីដេអូនៅឡើយទេ</div>`;
@@ -294,9 +380,11 @@ async function loadLessons() {
         const isAdmin = user && (String(user.role).toUpperCase() === 'ADMIN' || String(user.role).toUpperCase() === 'TEACHER');
 
         foldersGrid.innerHTML = videoFolders.map(folder => {
-            const childrenIds = videoChildSubjects.filter(s => s.parent_id === folder.id).map(s => s.id);
-            const allIds = [folder.id, ...childrenIds];
-            const lessonCount = allLessonsCache.filter(l => allIds.includes(l.subject_id)).length;
+            const childrenIds = videoChildSubjects
+                .filter(s => Number(s.parent_id) === Number(folder.id))
+                .map(s => Number(s.id));
+            const allIds = [Number(folder.id), ...childrenIds];
+            const lessonCount = allLessonsCache.filter(l => lessonMatchesFolderIds(l, allIds)).length;
 
             return `
                 <div class="folder-card bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm hover:shadow-md transition relative flex flex-col items-center text-center" data-folder-id="${folder.id}" data-folder-name="${folder.name}">
@@ -323,91 +411,22 @@ async function loadLessons() {
 
                 foldersGrid.classList.add('hidden');
                 videosView.classList.remove('hidden');
-                if (currentFolderTitle) currentFolderTitle.innerText = folderName;
 
                 const openAddLessonBtn = document.getElementById('btn-open-add-lesson-modal');
                 if (openAddLessonBtn) {
                     openAddLessonBtn.dataset.currentFolderId = folderId;
+                    openAddLessonBtn.dataset.currentFolderName = folderName;
                 }
 
-                const childrenIds = videoChildSubjects.filter(s => s.parent_id === folderId).map(s => s.id);
-                const allIds = [folderId, ...childrenIds];
-                const folderLessons = allLessonsCache.filter(l => allIds.includes(l.subject_id));
-
-                if (!folderLessons.length) {
-                    videosGrid.innerHTML = `<div class="col-span-3 text-center py-10 text-slate-400">មិនទាន់មានវីដេអូនៅក្នុង Folder នេះទេ</div>`;
-                    return;
-                }
-
-                const studentWatermarkLabel = user.email || user.name || 'Medi-LMS Student';
-
-                videosGrid.innerHTML = folderLessons.map(les => {
-                    const safeTitle = String(les.title || '').replace(/"/g, '&quot;');
-                    const safeUrl = String(les.video_url || '').replace(/"/g, '&quot;');
-                    return `
-                    <div class="bg-white dark:bg-slate-800 rounded-2xl border dark:border-slate-700 p-4 shadow-sm hover:shadow-md transition relative flex flex-col justify-between">
-                        <div>
-                            <div class="protected-video-box aspect-video bg-slate-900 rounded-xl mb-3" oncontextmenu="return false;">
-                                <iframe
-                                    src="${getYouTubeEmbedUrl(les.video_url)}"
-                                    class="w-full h-full"
-                                    frameborder="0"
-                                    allow="encrypted-media; picture-in-picture"
-                                    allowfullscreen
-                                    referrerpolicy="strict-origin-when-cross-origin">
-                                </iframe>
-                                <div class="yt-top-blocker" oncontextmenu="return false;"></div>
-                                <div class="yt-bottom-right-blocker" oncontextmenu="return false;"></div>
-                                <span class="video-card-watermark">${studentWatermarkLabel}</span>
-                            </div>
-                            <div class="flex items-center justify-between mb-1">
-                                <span class="text-xs font-bold text-brand-600 uppercase tracking-wider">${les.subject_name || 'វីដេអូមេរៀន'}</span>
-                                ${isAdmin ? `
-                                    <div class="flex items-center gap-1 relative z-30">
-                                        <button type="button" data-id="${les.id}" data-title="${safeTitle}" data-url="${safeUrl}" data-subject="${les.subject_id}" class="btn-edit-lesson text-xs text-blue-600 hover:bg-blue-50 px-2 py-1 rounded-lg font-bold transition cursor-pointer">✏️ កែ</button>
-                                        <button type="button" data-id="${les.id}" class="btn-delete-lesson text-xs text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg font-bold transition cursor-pointer">🗑️ លុប</button>
-                                    </div>
-                                ` : ''}
-                            </div>
-                            <h4 class="font-bold text-slate-900 dark:text-white text-sm sm:text-base">${les.title}</h4>
-                        </div>
-                    </div>
-                `;
-                }).join('');
-
-                if (typeof window.startCardWatermarks === 'function') {
-                    window.startCardWatermarks(studentWatermarkLabel);
-                }
-
-                document.querySelectorAll('.btn-edit-lesson').forEach(btn => {
-                    btn.onclick = (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const lessonId = parseInt(btn.dataset.id, 10);
-                        const found = allLessonsCache.find(item => Number(item.id) === lessonId) || {
-                            id: btn.dataset.id,
-                            title: btn.dataset.title,
-                            video_url: btn.dataset.url,
-                            subject_id: btn.dataset.subject
-                        };
-                        openEditLessonModal(found, videoSubjects);
-                    };
-                });
-
-                document.querySelectorAll('.btn-delete-lesson').forEach(btn => {
-                    btn.onclick = async (e) => {
-                        e.stopPropagation();
-                        if (confirm('តើអ្នកពិតជាចង់លុបមេរៀនវីដេអូនេះចេញមែនទេ?')) {
-                            try {
-                                const res = await API.deleteLesson(btn.dataset.id);
-                                alert(res.message || 'លុបមេរៀនវីដេអូជោគជ័យ!');
-                                loadLessons();
-                            } catch (err) { alert(err.message); }
-                        }
-                    };
-                });
+                renderFolderLessonsList(folderId, folderName, videoChildSubjects, user);
             };
         });
+
+        const activeFolderId = document.getElementById('btn-open-add-lesson-modal')?.dataset.currentFolderId || window.activeVideoFolderId;
+        const activeFolderName = document.getElementById('btn-open-add-lesson-modal')?.dataset.currentFolderName || document.getElementById('current-folder-title')?.innerText;
+        if (videosView && !videosView.classList.contains('hidden') && activeFolderId) {
+            renderFolderLessonsList(activeFolderId, activeFolderName, videoChildSubjects, user);
+        }
 
         document.querySelectorAll('.btn-edit-video-folder').forEach(btn => {
             btn.onclick = async (e) => {
@@ -482,13 +501,17 @@ async function loadQCMSubjects() {
     const currentSchoolName = document.getElementById('current-school-name');
 
     try {
-        const subjects = await API.getQCMSubjects();
         let schools = [];
-
         try {
-            schools = await API.getSchools();
-            if (!Array.isArray(schools) || schools.length === 0) throw new Error('No schools');
+            const fetchedSchools = await API.getSchools();
+            if (Array.isArray(fetchedSchools) && fetchedSchools.length > 0) {
+                schools = fetchedSchools;
+            }
         } catch (schoolError) {
+            console.warn('Using fallback schools list:', schoolError.message);
+        }
+
+        if (!schools.length) {
             schools = [
                 { id: 1, name: 'សាលារៀនវេជ្ជសាស្ត្រ', logo_type: 'emoji', logo_url: '🏥', description: 'Medical School' },
                 { id: 2, name: 'សាលារៀនគិលានុបដ្ឋាយិកា', logo_type: 'emoji', logo_url: '💉', description: 'Nursing School' },
@@ -498,27 +521,12 @@ async function loadQCMSubjects() {
 
         renderAdminSchoolsList(schools);
 
-        if (!subjects || !Array.isArray(subjects)) return;
+        const schoolGrid =
+            schoolCard?.querySelector('.grid') ||
+            schoolCard?.querySelector('[id*="school"][id*="grid"]') ||
+            document.getElementById('schools-grid') ||
+            null;
 
-        const getParentId = (s) => {
-            const pid = s.parent_id !== undefined ? s.parent_id : (s.parentId !== undefined ? s.parentId : s.parent);
-            if (pid === undefined || pid === null || String(pid).trim().toLowerCase() === 'null' || String(pid).trim() === '0' || String(pid).trim() === '') {
-                return null;
-            }
-            return parseInt(pid, 10);
-        };
-
-        if (yearSelect) {
-            let yearOptions = `<option value="all">-- បង្ហាញទាំងអស់ --</option>`;
-            for (let y = 1; y <= 8; y++) {
-                for (let s = 1; s <= 2; s++) {
-                    yearOptions += `<option value="Y${y}S${s}">Y${y}S${s}</option>`;
-                }
-            }
-            yearSelect.innerHTML = yearOptions;
-        }
-
-        const schoolGrid = schoolCard?.querySelector('.grid');
         if (schoolGrid) {
             schoolGrid.innerHTML = schools.map(school => {
                 let cleanLogo = school.logo_url;
@@ -544,6 +552,32 @@ async function loadQCMSubjects() {
         const schoolIdSelect = document.getElementById('new-folder-school-id');
         if (schoolIdSelect) {
             schoolIdSelect.innerHTML = `<option value="">-- ជ្រើសរើសសាលា --</option>` + schools.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+        }
+
+        let subjects = [];
+        try {
+            const fetchedSubjects = await API.getQCMSubjects();
+            if (Array.isArray(fetchedSubjects)) subjects = fetchedSubjects;
+        } catch (subjectsError) {
+            console.error('Error loading QCM subjects:', subjectsError.message);
+        }
+
+        const getParentId = (s) => {
+            const pid = s.parent_id !== undefined ? s.parent_id : (s.parentId !== undefined ? s.parentId : s.parent);
+            if (pid === undefined || pid === null || String(pid).trim().toLowerCase() === 'null' || String(pid).trim() === '0' || String(pid).trim() === '') {
+                return null;
+            }
+            return parseInt(pid, 10);
+        };
+
+        if (yearSelect) {
+            let yearOptions = `<option value="all">-- បង្ហាញទាំងអស់ --</option>`;
+            for (let y = 1; y <= 8; y++) {
+                for (let s = 1; s <= 2; s++) {
+                    yearOptions += `<option value="Y${y}S${s}">Y${y}S${s}</option>`;
+                }
+            }
+            yearSelect.innerHTML = yearOptions;
         }
 
         const qcmOnlySubjects = subjects.filter(s => s.type === 'qcm');
@@ -630,7 +664,7 @@ async function loadQCMSubjects() {
             renderAdminSubjectsList(qcmOnlySubjects, getParentId);
         }
     } catch (e) {
-        console.error('Error loading subjects:', e.message);
+        console.error('Error loading QCM view:', e.message);
     }
 }
 
@@ -1141,7 +1175,6 @@ function setupEvents() {
         btn.onclick = () => btn.closest('.fixed')?.classList.add('hidden');
     });
 
-    // បន្ថែមគណនីសិស្សថ្មី (Quick Add Student) + Alert លទ្ធផល
     const formAdminAddStudent = document.getElementById('form-admin-add-student');
     if (formAdminAddStudent) {
         formAdminAddStudent.onsubmit = async (e) => {
@@ -1210,6 +1243,8 @@ function setupEvents() {
                         title,
                         subject_id: subjectId,
                         subjectId,
+                        folder_id: subjectId,
+                        folderId: subjectId,
                         video_url: videoUrl,
                         videoUrl
                     })
@@ -1355,6 +1390,7 @@ function setupEvents() {
                         subject_id: parsedId,
                         subjectId: parsedId,
                         folder_id: parsedId,
+                        folderId: parsedId,
                         title,
                         video_url: videoUrl,
                         videoUrl,
@@ -1393,6 +1429,7 @@ function setupEvents() {
                         subject_id: subjectId,
                         subjectId,
                         folder_id: subjectId,
+                        folderId: subjectId,
                         title,
                         video_url: videoUrl,
                         videoUrl,

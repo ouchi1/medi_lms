@@ -1,35 +1,41 @@
-const { Pool } = require('pg');
+const mysql = require('mysql2/promise');
 require('dotenv').config();
 
-const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false
+const pool = mysql.createPool({
+    host: process.env.DB_HOST || 'localhost',
+    port: Number(process.env.DB_PORT || 3306),
+    user: process.env.DB_USERNAME || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_DATABASE || 'medi_lms_db_test',
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0
 });
 
-function convertPlaceholders(sql, params = []) {
-    let index = 0;
-    const text = sql.replace(/\?/g, () => {
-        index += 1;
-        return `$${index}`;
-    });
-    return { text, values: params };
-}
-
 async function query(sql, params = []) {
-    const { text, values } = convertPlaceholders(sql, params);
-    const trimmed = text.trim();
+    const trimmed = sql.trim();
+    const isInsert = /^insert\s+into\s+/i.test(trimmed);
+    const [result] = await pool.query(trimmed, params);
 
-    const isInsert = /^insert\s+into\s+/i.test(trimmed) && !/\breturning\b/i.test(trimmed);
-    const finalSql = isInsert ? `${trimmed} RETURNING id` : trimmed;
+    if (isInsert) {
+        return [
+            [],
+            {
+                rowCount: result.affectedRows,
+                affectedRows: result.affectedRows,
+                insertId: result.insertId
+            }
+        ];
+    }
 
-    const result = await pool.query(finalSql, values);
-    const meta = {
-        rowCount: result.rowCount,
-        affectedRows: result.rowCount,
-        insertId: result.rows && result.rows[0] ? result.rows[0].id : undefined
-    };
-
-    return [result.rows, meta];
+    return [
+        Array.isArray(result) ? result : [],
+        {
+            rowCount: result.affectedRows ?? (Array.isArray(result) ? result.length : 0),
+            affectedRows: result.affectedRows ?? 0,
+            insertId: result.insertId
+        }
+    ];
 }
 
 module.exports = {

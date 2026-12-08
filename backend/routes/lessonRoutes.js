@@ -5,12 +5,23 @@ const { verifyToken, isAdmin } = require('../middleware/authMiddleware');
 
 router.get('/', async (req, res) => {
     try {
-        const [lessons] = await db.query(`
-            SELECT l.*, s.name as subject_name 
-            FROM lessons l 
-            JOIN subjects s ON l.subject_id = s.id 
-            ORDER BY l.id DESC
-        `);
+        const subjectId = req.query.subjectId ?? req.query.subject_id ?? req.query.folderId ?? req.query.folder_id;
+
+        let sql = `
+            SELECT l.*, s.name AS subject_name
+            FROM lessons l
+            LEFT JOIN subjects s ON l.subject_id = s.id
+        `;
+        const params = [];
+
+        if (subjectId !== undefined && subjectId !== null && subjectId !== '') {
+            sql += ' WHERE l.subject_id = ?';
+            params.push(Number(subjectId));
+        }
+
+        sql += ' ORDER BY l.id DESC';
+
+        const [lessons] = await db.query(sql, params);
         res.json(lessons);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -19,10 +30,20 @@ router.get('/', async (req, res) => {
 
 router.post('/', verifyToken, isAdmin, async (req, res) => {
     try {
-        const { title, subjectId, videoUrl, videoType, createdBy } = req.body;
+        const { title, subjectId, subject_id, folderId, folder_id, videoUrl, video_url, videoType, video_type, createdBy } = req.body;
+        const resolvedSubjectId = Number(subjectId ?? subject_id ?? folderId ?? folder_id) || null;
+        const resolvedVideoUrl = videoUrl ?? video_url ?? '';
+        const resolvedVideoType = videoType ?? video_type ?? 'embed';
+
         await db.query(
             'INSERT INTO lessons (title, subject_id, video_url, video_type, created_by) VALUES (?, ?, ?, ?, ?)',
-            [title, subjectId, videoUrl, videoType || 'embed', createdBy || req.user.id]
+            [
+                title,
+                resolvedSubjectId,
+                resolvedVideoUrl,
+                resolvedVideoType,
+                createdBy || req.user.id
+            ]
         );
         res.status(201).json({ message: 'បន្ថែមមេរៀនជោគជ័យ!' });
     } catch (err) {
@@ -33,11 +54,13 @@ router.post('/', verifyToken, isAdmin, async (req, res) => {
 router.put('/:id', verifyToken, isAdmin, async (req, res) => {
     try {
         const lessonId = req.params.id;
-        const { title, subjectId, videoUrl } = req.body;
-        
+        const { title, subjectId, subject_id, folderId, folder_id, videoUrl, video_url } = req.body;
+        const resolvedSubjectId = Number(subjectId ?? subject_id ?? folderId ?? folder_id) || null;
+        const resolvedVideoUrl = videoUrl ?? video_url ?? '';
+
         await db.query(
             'UPDATE lessons SET title = ?, subject_id = ?, video_url = ? WHERE id = ?',
-            [title, subjectId, videoUrl, lessonId]
+            [title, resolvedSubjectId, resolvedVideoUrl, lessonId]
         );
         res.json({ message: 'កែប្រែមេរៀនវីដេអូជោគជ័យ!' });
     } catch (err) {
